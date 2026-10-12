@@ -1,9 +1,11 @@
 package diabridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1105,5 +1107,73 @@ func TestAssembleALineLongerThanTheScannerDefault(t *testing.T) {
 	)
 	if len(got.Content) != 1 || got.Content[0].Text != long {
 		t.Errorf("content = %d blocks, want one block holding the 100 KiB text", len(got.Content))
+	}
+}
+
+// logRecords captures what slog writes while a test runs.
+func logRecords(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+// prefixLogs returns the diabridge.cache.prefix records written so far.
+func prefixLogs(buf *bytes.Buffer) []map[string]any {
+	var out []map[string]any
+	for _, line := range strings.Split(buf.String(), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) == nil && rec["msg"] == "diabridge.cache.prefix" {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// The log says where one request stopped matching the one before it, and never
+// carries what the request said.
+func TestThePrefixLogSaysWhereTwoRequestsDiverge(t *testing.T) {
+	buf := logRecords(t)
+	b, _ := serveCompat(t, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	const secret = "SECRET-USER-TEXT"
+	req := func(system, msgs string) string {
+		return `{"model":"claude-opus-5-5","max_tokens":9,"tools":[{"name":"Bash","input_schema":{},"cache_control":{"type":"ephemeral","ttl":"1h"}}],` +
+			`"system":[{"type":"text","text":"` + billingBlock + `"},{"type":"text","text":"` + system + `","cache_control":{"type":"ephemeral"}}],"messages":` + msgs + `}`
+	}
+	m1 := `[{"role":"user","content":"` + secret + `"},{"role":"assistant","content":"a"}]`
+	m2 := `[{"role":"user","content":"` + secret + `"},{"role":"assistant","content":"a"},{"role":"user","content":"b"}]`
+	m3 := `[{"role":"user","content":"` + secret + `"},{"role":"assistant","content":"CHANGED"},{"role":"user","content":"b"}]`
+	m4 := `[{"role":"user","content":[{"type":"text","text":"` + secret + `"},{"type":"text","text":"late"}]},{"role":"assistant","content":"CHANGED"},{"role":"user","content":"b"}]`
+	for _, body := range []string{req("base", m1), req("base", m2), req("base", m3), req("other", m3), req("other", m4)} {
+		postBack(t, b, body)
+	}
+	logs := prefixLogs(buf)
+	if len(logs) != 5 {
+		t.Fatalf("got %d prefix records, want 5", len(logs))
+	}
+	// Blocks count tools, then system blocks, then message blocks. The
+	// attribution block is gone by then, so Bash is 0, the system block 1 and
+	// the messages 2, 3, 4.
+	for i, want := range []float64{-1, -1, 3, 1, 3} {
+		if got := logs[i]["first_diff"]; got != want {
+			t.Errorf("request %d: first_diff = %v, want %v", i, got, want)
+		}
+	}
+	first := logs[0]
+	if first["tools_count"] != 1.0 || first["messages"] != 2.0 || first["cache_points"] != 2.0 || first["ttl_1h_points"] != 1.0 {
+		t.Errorf("counts = %v", first)
+	}
+	for _, k := range []string{"tools_sha", "system_sha", "attribution_sha", "thinking_sha"} {
+		if _, ok := first[k]; !ok {
+			t.Errorf("record has no %s", k)
+		}
+	}
+	if sha, _ := first["attribution_sha"].(string); len(sha) != 12 {
+		t.Errorf("attribution_sha = %q, want 12 hex characters", sha)
+	}
+	if strings.Contains(buf.String(), secret) || strings.Contains(buf.String(), "cch=") {
+		t.Error("the log carries request content")
 	}
 }

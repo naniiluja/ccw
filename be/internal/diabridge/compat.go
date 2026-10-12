@@ -139,7 +139,44 @@ func applyCompat(body map[string]any) map[string]string {
 	}
 	adaptThinking(body)
 	stripBetaFields(body)
+	stripAttribution(body)
 	return renamed
+}
+
+// attributionPrefix starts the text of the billing block Claude Code puts first
+// in the system prompt.
+const attributionPrefix = "x-anthropic-billing-header:"
+
+// isAttribution reports whether a system block is the attribution block.
+func isAttribution(block any) bool {
+	m, _ := block.(map[string]any)
+	text, _ := m["text"].(string)
+	return strings.HasPrefix(text, attributionPrefix)
+}
+
+// stripAttribution removes the attribution block from an array system prompt.
+// api.anthropic.com strips it by position; Dia's Vertex gateway does not, and
+// its cch value can change per request, which would cost the prompt cache.
+// Dropping it loses nothing, and every other block stays as it came. A system
+// left empty is removed.
+func stripAttribution(body map[string]any) {
+	system, ok := body["system"].([]any)
+	if !ok {
+		return
+	}
+	kept := make([]any, 0, len(system))
+	for _, b := range system {
+		if !isAttribution(b) {
+			kept = append(kept, b)
+		}
+	}
+	switch {
+	case len(kept) == len(system):
+	case len(kept) == 0:
+		delete(body, "system")
+	default:
+		body["system"] = kept
+	}
 }
 
 // droppedOutputConfig are the output_config fields that are only valid behind the

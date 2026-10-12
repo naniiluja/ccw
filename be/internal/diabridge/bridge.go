@@ -17,6 +17,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -111,6 +113,9 @@ type Bridge struct {
 
 	mu        sync.Mutex
 	lastModel string
+	// prefixes holds, per model, the digest of each top-level block of the last
+	// back-face request: enough to say where the next one stops matching.
+	prefixes map[string][]string
 
 	frontAddr string
 	backAddr  string
@@ -285,6 +290,7 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	// recognises the client's own spelling of the search tool, and the
 	// gateway refuses that tool outright, so ccw runs the search here rather
 	// than sending a tool the handler turn would die on.
+	attribution := attributionSHA(parsed)
 	body, renamed := b.prepare(r.Context(), body)
 	// A fresh map: decoding into the old one would keep the keys prepare
 	// removed, such as tools no Dia tool stands for.
@@ -297,6 +303,7 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	if _, ok := parsed["anthropic_version"]; !ok {
 		parsed["anthropic_version"] = "vertex-2023-10-16"
 	}
+	b.logPrefix(model, attribution, parsed)
 	reverse := reverseMapping(renamed)
 
 	isStream, _ := parsed["stream"].(bool)
@@ -808,6 +815,83 @@ func (b *Bridge) FrontModel() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.lastModel
+}
+
+// digest is the first 12 hex characters of the SHA-256 of v's JSON encoding,
+// which is canonical because encoding/json sorts map keys.
+func digest(v any) string {
+	raw, _ := json.Marshal(v)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// attributionSHA digests the attribution block of a caller's request, empty
+// when the request has none. The back face strips it, so it is read first.
+func attributionSHA(req map[string]any) string {
+	if system, _ := req["system"].([]any); len(system) > 0 && isAttribution(system[0]) {
+		return digest(system[0])
+	}
+	return ""
+}
+
+// blocksOf reads a string or a list of content as a list of blocks.
+func blocksOf(content any) []any {
+	switch c := content.(type) {
+	case string:
+		return []any{map[string]any{"type": "text", "text": c}}
+	case []any:
+		return c
+	}
+	return nil
+}
+
+// logPrefix records how stable the prompt prefix of a back-face request is, for
+// the prompt cache. It logs counts and short digests, never request content.
+// first_diff is the index of the first top-level block (tools, then system
+// blocks, then message blocks) that differs from the previous request for the
+// same model, or -1 when this request only extends that one.
+func (b *Bridge) logPrefix(model, attribution string, req map[string]any) {
+	tools, _ := req["tools"].([]any)
+	system := blocksOf(req["system"])
+	messages, _ := req["messages"].([]any)
+	blocks := slices.Concat(tools, system)
+	for _, m := range messages {
+		mm, _ := m.(map[string]any)
+		blocks = append(blocks, blocksOf(mm["content"])...)
+	}
+	digests := make([]string, len(blocks))
+	points, ttl1h := 0, 0
+	for i, blk := range blocks {
+		digests[i] = digest(blk)
+		bm, _ := blk.(map[string]any)
+		if cc, ok := bm["cache_control"].(map[string]any); ok {
+			points++
+			if cc["ttl"] == "1h" {
+				ttl1h++
+			}
+		}
+	}
+	b.mu.Lock()
+	prev := b.prefixes[model]
+	if b.prefixes == nil {
+		b.prefixes = map[string][]string{}
+	}
+	b.prefixes[model] = digests
+	b.mu.Unlock()
+	diff := -1
+	for i := range min(len(prev), len(digests)) {
+		if prev[i] != digests[i] {
+			diff = i
+			break
+		}
+	}
+	if diff < 0 && len(digests) < len(prev) {
+		diff = len(digests)
+	}
+	slog.Info("diabridge.cache.prefix", "model", model, "tools_count", len(tools),
+		"tools_sha", digest(tools), "system_sha", digest(system), "attribution_sha", attribution,
+		"thinking_sha", digest(req["thinking"]), "messages", len(messages), "first_diff", diff,
+		"cache_points", points, "ttl_1h_points", ttl1h)
 }
 
 // bearer turns the key the handler wrote into the header value it compares

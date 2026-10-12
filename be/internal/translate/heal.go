@@ -140,13 +140,20 @@ func HealAnthropic(body []byte) ([]byte, bool) {
 	return b, true
 }
 
-// foldSystemTurns moves the system and developer turns of a conversation into
-// the top-level system prompt, in order, and returns the turns that remain.
+// foldSystemTurns moves the system and developer turns of a conversation out
+// of messages, and returns the turns that remain.
 //
 // Claude Code sends its output style and similar instructions as a turn with
 // role "system". The Messages shape has no such role, so healTurns would drop
-// it and the model would answer without the instructions; folding keeps them,
-// as the chat and Gemini translations already do for their own system turns.
+// it and the model would answer without the instructions.
+//
+// A turn before the first user or assistant turn joins the top-level system
+// prompt, in order: it is there from the first request, so the prompt prefix
+// stays stable. A later turn must not touch the system prompt, because editing
+// it invalidates the prompt cache of everything after it. It becomes its own
+// text block, wrapped in <system-reminder>, at the end of the user turn right
+// before it (after any tool_result), or a user turn of its own when none
+// precedes; the bytes of that block never change in later requests.
 //
 // Claude Code also puts its attribution block, the text starting with
 // "x-anthropic-billing-header", first in the system prompt. api.anthropic.com
@@ -155,23 +162,42 @@ func HealAnthropic(body []byte) ([]byte, bool) {
 func foldSystemTurns(in obj, raw []any) ([]any, bool) {
 	var extra []any
 	kept := make([]any, 0, len(raw))
+	found := false
 	for _, r := range raw {
 		m := asObj(r)
-		if role := str(m["role"]); role != "system" && role != "developer" {
+		role := str(m["role"])
+		if role != "system" && role != "developer" {
 			kept = append(kept, r)
 			continue
 		}
-		for _, b := range anthropicBlocks(m["content"]) {
-			if blk := asObj(b); str(blk["type"]) == "text" && str(blk["text"]) != "" {
-				extra = append(extra, blk)
+		found = true
+		if len(kept) == 0 {
+			for _, b := range anthropicBlocks(m["content"]) {
+				if blk := asObj(b); str(blk["type"]) == "text" && str(blk["text"]) != "" {
+					extra = append(extra, blk)
+				}
 			}
+			continue
+		}
+		if blk := reminderBlock(m["content"]); blk != nil {
+			kept = appendReminder(kept, blk)
 		}
 	}
-	if len(kept) == len(raw) {
+	if !found {
 		return raw, false
 	}
+	in["system"] = foldedPrompt(in["system"], extra)
+	if in["system"] == nil {
+		delete(in, "system")
+	}
+	return kept, true
+}
+
+// foldedPrompt appends the leading system turns to the prompt the request
+// carried, keeping an array prompt as an array; nil means no prompt at all.
+func foldedPrompt(system any, extra []any) any {
 	var prompt []any
-	switch s := in["system"].(type) {
+	switch s := system.(type) {
 	case string:
 		if s != "" {
 			extra = append([]any{obj{"type": "text", "text": s}}, extra...)
@@ -183,11 +209,38 @@ func foldSystemTurns(in obj, raw []any) ([]any, bool) {
 		prompt = extra
 	}
 	if len(prompt) == 0 {
-		delete(in, "system")
-		return kept, true
+		return nil
 	}
-	in["system"] = prompt
-	return kept, true
+	return prompt
+}
+
+// reminderBlock writes a mid-conversation system turn as one text block, or
+// nil when the turn has no text. The block carries no cache_control of its
+// own, which keeps the request inside the four-breakpoint limit.
+func reminderBlock(content any) obj {
+	var parts []string
+	for _, b := range anthropicBlocks(content) {
+		if blk := asObj(b); str(blk["type"]) == "text" && str(blk["text"]) != "" {
+			parts = append(parts, str(blk["text"]))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return obj{"type": "text", "text": "<system-reminder>\n" + strings.Join(parts, "\n\n") + "\n</system-reminder>"}
+}
+
+// appendReminder puts the block last in the user turn that ends kept, or in a
+// new user turn when the last kept turn is not a user turn.
+func appendReminder(kept []any, blk obj) []any {
+	if n := len(kept); n > 0 {
+		if last := asObj(kept[n-1]); str(last["role"]) == "user" {
+			content := append(anthropicBlocks(last["content"]), blk)
+			kept[n-1] = withContent(last, content)
+			return kept
+		}
+	}
+	return append(kept, obj{"role": "user", "content": []any{blk}})
 }
 
 // healTurns drops turns that are neither user nor assistant and thinking
