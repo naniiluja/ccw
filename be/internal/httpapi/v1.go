@@ -874,14 +874,6 @@ func (a *api) activeConnections(prov string) []store.Connection {
 	return out
 }
 
-// retryableStatus reports a status that means "this account is busy, try another".
-func retryableStatus(code int) bool {
-	return code == http.StatusTooManyRequests ||
-		code == http.StatusInternalServerError ||
-		code == http.StatusServiceUnavailable ||
-		code == http.StatusConflict
-}
-
 func firstNonEmpty(ss ...string) string {
 	for _, s := range ss {
 		if s != "" {

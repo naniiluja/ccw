@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/naniiluja/ccw/internal/store"
+	"github.com/naniiluja/ccw/internal/upstream"
 )
 
 // accountUpstream answers each account (told apart by its bearer) with the
@@ -42,6 +43,37 @@ func (u *accountUpstream) start(t *testing.T) string {
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL
+}
+
+// TestRetryableStatusIsTheOneListBothCallersUse pins that failover asks the same
+// function upstream.Do does. The two lists used to differ: failover retried a 409
+// while the retry inside one provider call did not, so a conflict could move ccw to
+// another account but was handed straight to the caller when the caller was one
+// account only, or the last one standing.
+func TestRetryableStatusIsTheOneListBothCallersUse(t *testing.T) {
+	cases := []struct {
+		name string
+		code int
+		want bool
+	}{
+		{"an answer is not busy", http.StatusOK, false},
+		{"a malformed request is not busy", http.StatusBadRequest, false},
+		{"a refused credential is not busy", http.StatusUnauthorized, false},
+		{"an unknown path is not busy", http.StatusNotFound, false},
+		{"a conflict is busy", http.StatusConflict, true},
+		{"a rate limit is busy", http.StatusTooManyRequests, true},
+		{"a server fault is busy", http.StatusInternalServerError, true},
+		{"a bad gateway is not busy", http.StatusBadGateway, false},
+		{"an unavailable upstream is busy", http.StatusServiceUnavailable, true},
+		{"anthropic overloaded is not busy", 529, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := upstream.RetryableStatus(tc.code); got != tc.want {
+				t.Errorf("RetryableStatus(%d) = %v, want %v", tc.code, got, tc.want)
+			}
+		})
+	}
 }
 
 // TestFailoverAccountMatrix pins the decision the account loop takes for each

@@ -40,10 +40,26 @@ func (l *Limit) Get() time.Duration { return time.Duration(l.ns.Load()) }
 
 var client = &http.Client{}
 
-// retryable lists the statuses that mean "the upstream is busy, ask again".
-// A 4xx other than 429 is the caller's fault and repeating it only wastes quota.
-func retryable(status int) bool {
-	return status == http.StatusTooManyRequests ||
+// RetryableStatus reports a status worth asking again for: the upstream, or the
+// account behind it, is busy and a second try is likely to land. It is the one
+// list both retry paths use, the retry inside one provider call and the move to
+// the next account in failover, so the two can never drift apart again.
+//
+// 409 Conflict is retried on purpose. Providers use it for a clash in transient
+// upstream state, a lock or a version the first attempt lost, not for a fault of
+// the request, so the same call succeeds a moment later. Every other 4xx is the
+// caller's own fault and repeating it only wastes quota, which is why 400, 401
+// and 404 stop here.
+//
+// 502 and 529 are deliberately left out. Neither helper ever listed them, so
+// adding them would widen the policy rather than unify it, and every caller pays
+// one extra round trip per retry. 529 is the one gap to know about: Anthropic
+// sends it for "overloaded", which internal/translate already treats as the same
+// meaning as 503, so a future widening should weigh 529 together with 502 rather
+// than by accident.
+func RetryableStatus(status int) bool {
+	return status == http.StatusConflict ||
+		status == http.StatusTooManyRequests ||
 		status == http.StatusInternalServerError ||
 		status == http.StatusServiceUnavailable
 }
@@ -103,7 +119,7 @@ func do(ctx context.Context, req *http.Request, attempts int, bound, idle time.D
 			attempt.ContentLength = int64(len(body))
 		}
 		resp, err = client.Do(attempt)
-		if err == nil && !retryable(resp.StatusCode) {
+		if err == nil && !RetryableStatus(resp.StatusCode) {
 			return give(resp, nil)
 		}
 		if resp != nil && i < attempts-1 {
