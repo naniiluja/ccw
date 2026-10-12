@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -380,5 +381,207 @@ func TestFailoverStreamCutMidway(t *testing.T) {
 				t.Errorf("code=%d body=%s, want 200 with the first event", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+// overloadUpstream answers each account (told apart by its bearer) with the status
+// its script names, and the Retry-After and x-should-retry headers it is told to.
+type overloadUpstream struct {
+	mu          sync.Mutex
+	calls       map[string]int
+	status      map[string]int
+	retryAfter  string
+	shouldRetry string
+}
+
+func (u *overloadUpstream) start(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		who := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		u.mu.Lock()
+		u.calls[who]++
+		code := u.status[who]
+		ra, sr := u.retryAfter, u.shouldRetry
+		u.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if code != 0 && code != http.StatusOK {
+			if ra != "" {
+				w.Header().Set("Retry-After", ra)
+			}
+			if sr != "" {
+				w.Header().Set("X-Should-Retry", sr)
+			}
+			w.WriteHeader(code)
+			fmt.Fprintf(w, `{"error":{"message":"%s answered %d"}}`, who, code)
+			return
+		}
+		fmt.Fprintf(w, `{"ok":"%s"}`, who)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func (u *overloadUpstream) hits(who string) int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.calls[who]
+}
+
+func (u *overloadUpstream) set(who string, code int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.status[who] = code
+}
+
+// An account that keeps answering 5xx or 529 is parked once it reaches the
+// threshold, so the next request goes to the other account without the round trip.
+func TestFailoverParksAnOverloadedAccount(t *testing.T) {
+	for _, code := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable, 529} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			u := &overloadUpstream{calls: map[string]int{}, status: map[string]int{"ka": code}}
+			url := u.start(t)
+			s, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+			defer s.Close()
+			a1, _ := s.CreateConnection("groq", "a", "ka")
+			b, _ := s.CreateConnection("groq", "b", "kb")
+			if err := s.SetStandby(b.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			a, h := newServer(s, map[string]string{"groq": url}, nil)
+			for i := 0; i < overloadThreshold; i++ {
+				postV1(h, `{"model":"groq/llama","messages":[]}`)
+			}
+			if got := u.hits("ka"); got != overloadThreshold {
+				t.Fatalf("ka called %d times before the park, want %d", got, overloadThreshold)
+			}
+			if a.parks.overloadedUntil(a1.ID, "llama").IsZero() {
+				t.Fatal("the account was not parked at the threshold")
+			}
+			rec := postV1(h, `{"model":"groq/llama","messages":[]}`)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "kb") {
+				t.Errorf("code=%d body=%s, want 200 from kb", rec.Code, rec.Body.String())
+			}
+			if got := u.hits("ka"); got != overloadThreshold {
+				t.Errorf("the parked account was called again: %d calls", got)
+			}
+		})
+	}
+}
+
+// One account alone is parked too, and while it is the caller is answered at
+// once with a Retry-After of at most 60 whole seconds and the upstream's own
+// x-should-retry, with no call upstream.
+func TestFailoverParksASingleOverloadedAccount(t *testing.T) {
+	u := &overloadUpstream{calls: map[string]int{}, status: map[string]int{"ka": 503}, retryAfter: "120", shouldRetry: "true"}
+	url := u.start(t)
+	s, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	defer s.Close()
+	s.CreateConnection("groq", "a", "ka")
+	h := New(s, map[string]string{"groq": url})
+	var rec *httptest.ResponseRecorder
+	for i := 0; i < overloadThreshold; i++ {
+		rec = postV1(h, `{"model":"groq/llama","messages":[]}`)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "60" {
+		t.Errorf("the answer that parked the account says Retry-After %q, want 60", got)
+	}
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, loopbackRequest("POST", path, strings.NewReader(`{"model":"groq/llama","max_tokens":5,"messages":[{"role":"user","content":"hi"}]}`)))
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("code = %d, want 503 while parked", rec.Code)
+			}
+			ra, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+			if err != nil || ra < 1 || ra > 60 {
+				t.Errorf("Retry-After = %q, want whole seconds in 1..60", rec.Header().Get("Retry-After"))
+			}
+			if got := rec.Header().Get("X-Should-Retry"); got != "true" {
+				t.Errorf("x-should-retry = %q, want the upstream's true", got)
+			}
+		})
+	}
+	if got := u.hits("ka"); got != overloadThreshold {
+		t.Errorf("the parked account was called %d times, want %d", got, overloadThreshold)
+	}
+}
+
+// A park runs out and the account is tried again; its success wipes the count, so
+// one more failure does not park it straight away.
+func TestFailoverOverloadParkExpiresAndASuccessClearsTheCount(t *testing.T) {
+	u := &overloadUpstream{calls: map[string]int{}, status: map[string]int{"ka": 503}}
+	url := u.start(t)
+	s, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	defer s.Close()
+	c, _ := s.CreateConnection("groq", "a", "ka")
+	a, h := newServer(s, map[string]string{"groq": url}, nil)
+	for i := 0; i < overloadThreshold; i++ {
+		postV1(h, `{"model":"groq/llama","messages":[]}`)
+	}
+	if a.parks.overloadedUntil(c.ID, "llama").IsZero() {
+		t.Fatal("precondition: parked")
+	}
+	a.parks.overload(c.ID, "llama", time.Now().Add(30*time.Millisecond), "")
+	time.Sleep(50 * time.Millisecond)
+	// One short of the threshold again, then a success in between.
+	for i := 0; i < overloadThreshold-1; i++ {
+		postV1(h, `{"model":"groq/llama","messages":[]}`)
+	}
+	if got := u.hits("ka"); got != 2*overloadThreshold-1 {
+		t.Fatalf("ka called %d times, want it tried again once the park ran out", got)
+	}
+	u.set("ka", http.StatusOK)
+	if rec := postV1(h, `{"model":"groq/llama","messages":[]}`); rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200", rec.Code)
+	}
+	u.set("ka", http.StatusServiceUnavailable)
+	postV1(h, `{"model":"groq/llama","messages":[]}`)
+	if !a.parks.overloadedUntil(c.ID, "llama").IsZero() {
+		t.Error("one failure after a success parked the account: the success did not clear the count")
+	}
+}
+
+// A stream that breaks after bytes reached the caller is not a strike against the
+// next account: the fallback was never called, and nothing is held against it.
+func TestFailoverMidStreamFailureIsNotHeldAgainstTheFallback(t *testing.T) {
+	var kbHits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		if strings.HasSuffix(r.Header.Get("Authorization"), "kb") {
+			kbHits.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, `data: {"id":"c1","object":"chat.completion.chunk","model":"llama","choices":[{"index":0,"delta":{"role":"assistant","content":"Hel"},"finish_reason":null}]}`+"\n\n")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer up.Close()
+	s, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	defer s.Close()
+	s.CreateConnection("groq", "a", "ka")
+	b, _ := s.CreateConnection("groq", "b", "kb")
+	if err := s.SetStandby(b.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	a, h := newServer(s, map[string]string{"groq": up.URL}, nil)
+	for i := 0; i < overloadThreshold; i++ {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, loopbackRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"groq/llama","stream":true,"messages":[]}`)))
+			done <- rec
+		}()
+		if rec := waitFor(t, done, "the cut stream"); !strings.Contains(rec.Body.String(), "Hel") {
+			t.Fatalf("body = %s, want the first event", rec.Body.String())
+		}
+	}
+	if n := kbHits.Load(); n != 0 {
+		t.Errorf("the fallback was called %d times after bytes reached the caller", n)
+	}
+	if a.parks.strikeCount(b.ID, "llama") != 0 || !a.parks.overloadedUntil(b.ID, "llama").IsZero() {
+		t.Error("the mid-stream failure was recorded against the fallback account")
 	}
 }

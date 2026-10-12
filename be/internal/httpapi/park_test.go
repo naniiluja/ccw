@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -295,5 +296,161 @@ func TestZen429ParksByItsRetryAfterAlone(t *testing.T) {
 	// like a broken gateway rather than a spent quota, so the park is the cap.
 	if d := time.Until(until); d > parkMax+time.Minute {
 		t.Errorf("park = %s away, want at most parkMax (%s)", d, parkMax)
+	}
+}
+
+// The strike count is the contract of the overload park: below the threshold an
+// account stays in rotation, at it the account is parked, a failure past the window
+// starts the count again, and one success wipes it.
+func TestParkOverloadStrikeMatrix(t *testing.T) {
+	t0 := time.Now()
+	const success = -1
+	below := repeatGap(overloadThreshold-1, time.Second)
+	cases := []struct {
+		name string
+		// gaps are the offsets of each failure from t0; success records a success.
+		gaps []time.Duration
+		want bool
+	}{
+		{"one below the threshold", below, false},
+		{"the threshold reached", repeatGap(overloadThreshold, time.Second), true},
+		{"the threshold spread past the window", spreadPast(overloadThreshold), false},
+		{"a success between clears the count", append(append(append([]time.Duration{}, below...), success), below...), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPark()
+			got := false
+			for _, g := range tc.gaps {
+				if g == success {
+					p.clearStrikes("c", "m")
+					continue
+				}
+				got = p.strike("c", "m", t0.Add(g))
+			}
+			if got != tc.want {
+				t.Errorf("strike after %v = %v, want %v", tc.gaps, got, tc.want)
+			}
+		})
+	}
+	t.Run("a strike is per account and per model", func(t *testing.T) {
+		p := newPark()
+		for i := 0; i < overloadThreshold-1; i++ {
+			p.strike("c", "m", t0)
+		}
+		if p.strike("c", "other", t0) || p.strike("d", "m", t0) {
+			t.Error("a strike leaked to another model or account")
+		}
+	})
+}
+
+func repeatGap(n int, step time.Duration) []time.Duration {
+	out := make([]time.Duration, n)
+	for i := range out {
+		out[i] = time.Duration(i) * step
+	}
+	return out
+}
+
+func spreadPast(n int) []time.Duration {
+	out := repeatGap(n, time.Second)
+	out[n-1] = overloadWindow + time.Second
+	return out
+}
+
+// The park after an overload lasts as long as the upstream's Retry-After when it
+// is usable, the named cooldown when it is not, and never past overloadMax.
+func TestParkOverloadUntilMatrix(t *testing.T) {
+	cool := [2]time.Duration{overloadCooldown - time.Second, overloadCooldown + time.Second}
+	cases := []struct {
+		name   string
+		header string
+		within [2]time.Duration
+	}{
+		{"absent takes the cooldown", "", cool},
+		{"zero takes the cooldown", "0", cool},
+		{"negative takes the cooldown", "-5", cool},
+		{"unparsable takes the cooldown", "soon", cool},
+		{"an integer is honoured", "7", [2]time.Duration{6 * time.Second, 8 * time.Second}},
+		{"an HTTP date is honoured", time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat), [2]time.Duration{80 * time.Second, 91 * time.Second}},
+		{"a past HTTP date takes the cooldown", time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), cool},
+		{"above the cap is capped", "86400", [2]time.Duration{overloadMax - time.Second, overloadMax + time.Second}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			if tc.header != "" {
+				h.Set("Retry-After", tc.header)
+			}
+			d := time.Until(overloadUntil(h))
+			if d < tc.within[0] || d > tc.within[1] {
+				t.Errorf("overloadUntil(%q) = %s away, want between %s and %s", tc.header, d, tc.within[0], tc.within[1])
+			}
+		})
+	}
+}
+
+// What the caller is told to wait is whole seconds, at least one and never past a
+// minute: Claude Code stops retrying on a Retry-After above 60.
+func TestParkCallerRetryAfterMatrix(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name  string
+		until time.Time
+		want  int
+	}{
+		{"a moment passed asks for one second", now.Add(-time.Second), 1},
+		{"a fraction rounds up", now.Add(1500 * time.Millisecond), 2},
+		{"thirty seconds", now.Add(30 * time.Second), 30},
+		{"exactly the cap", now.Add(callerRetryMax), 60},
+		{"above the cap is capped", now.Add(120 * time.Second), 60},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := callerRetryAfter(tc.until, now); got != tc.want {
+				t.Errorf("callerRetryAfter = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// overloadStatus is the set of answers that count as a strike: every 5xx, 529
+// included, and nothing else.
+func TestParkOverloadStatusMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		want bool
+	}{
+		{200, false}, {400, false}, {429, false}, {499, false},
+		{500, true}, {502, true}, {503, true}, {529, true}, {599, true}, {600, false},
+	} {
+		t.Run(http.StatusText(tc.code)+strconv.Itoa(tc.code), func(t *testing.T) {
+			if got := overloadStatus(tc.code); got != tc.want {
+				t.Errorf("overloadStatus(%d) = %v, want %v", tc.code, got, tc.want)
+			}
+		})
+	}
+}
+
+// A 429 still parks by parkAccount alone and adds no strike: the overload park
+// leaves the quota park exactly as it was.
+func TestParkA429IsNotAStrike(t *testing.T) {
+	s := openStore(t)
+	a, _ := newServer(s, nil, nil)
+	c, _ := s.CreateConnection("groq", "one", "k1")
+	for i := 0; i < overloadThreshold+1; i++ {
+		h := http.Header{}
+		h.Set("Retry-After", "600")
+		a.noteRefusal(&failoverCall{body: []byte(`{"model":"groq/llama"}`)}, accountTry{conn: c, model: "llama"},
+			&http.Response{StatusCode: http.StatusTooManyRequests, Header: h})
+	}
+	if !a.parks.overloadedUntil(c.ID, "llama").IsZero() {
+		t.Error("a run of 429s parked the account as overloaded")
+	}
+	if a.spentUntil(c.ID, "llama").IsZero() {
+		t.Error("the 429 with a Retry-After no longer parks the account")
+	}
+	if got := a.parks.until(c.ID, "llama"); time.Until(got) < 590*time.Second {
+		t.Errorf("the 429 park is %s away, want the provider's 600s untouched", time.Until(got))
 	}
 }
