@@ -372,7 +372,7 @@ func callerRetryAfter(until, now time.Time) int {
 // threshold parks the account and rewrites the answer's Retry-After to what the
 // caller may wait. Any other answer leaves the count alone: a 429 is the quota
 // park's, and another 4xx is the caller's own fault, not the account's.
-func (a *api) noteOverload(conn store.Connection, model string, resp *http.Response) {
+func (a *api) noteOverload(ctx context.Context, conn store.Connection, model string, resp *http.Response) {
 	if model == "" {
 		return
 	}
@@ -386,7 +386,7 @@ func (a *api) noteOverload(conn store.Connection, model string, resp *http.Respo
 	until := overloadUntil(resp.Header)
 	a.parks.overload(conn.ID, model, until, resp.Header.Get("X-Should-Retry"))
 	resp.Header.Set("Retry-After", strconv.Itoa(callerRetryAfter(until, time.Now())))
-	a.logFor(context.Background()).Warn("proxy.account.overload.park",
+	a.logFor(ctx).Warn("proxy.account.overload.park",
 		"connection", conn.ID, "provider", conn.Provider, "model", model,
 		"status", resp.StatusCode, "until", until.UTC().Format(time.RFC3339))
 }

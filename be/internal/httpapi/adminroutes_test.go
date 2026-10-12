@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -62,7 +63,7 @@ func TestAdminAPIRoutesRefuseADashboardKey(t *testing.T) {
 	if rot := a.rotation("groq"); rot.Mode == RotateFallback {
 		t.Error("a dashboard key set the rotation")
 	}
-	if a.routing().Think != "" {
+	if a.routing(context.Background()).Think != "" {
 		t.Error("a dashboard key set the routing")
 	}
 	for _, rt := range adminAPIRoutes {

@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,7 +116,7 @@ func TestAnUnauthorizedAnswerClearsThePark(t *testing.T) {
 	// Once the park runs out the account is called again, and a 401 from it clears
 	// its own park: a refused credential is not a spent quota.
 	a.parks.set(c1.ID, "llama", time.Now().Add(time.Hour))
-	a.noteRefusal(&failoverCall{body: []byte(`{"model":"groq/llama","messages":[]}`)},
+	a.noteRefusal(&failoverCall{r: httptest.NewRequest("POST", "/v1/chat/completions", nil), body: []byte(`{"model":"groq/llama","messages":[]}`)},
 		accountTry{conn: c1, model: "llama"},
 		&http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}})
 	if at := a.spentUntil(c1.ID, "llama"); !at.IsZero() {
@@ -131,7 +134,7 @@ func TestNoteRefusalClearsEveryParkOnA401(t *testing.T) {
 	a.parks.set(c.ID, "other", time.Now().Add(time.Hour))
 	a.parks.set("another", "llama", time.Now().Add(time.Hour))
 
-	a.noteRefusal(&failoverCall{body: []byte(`{"model":"groq/llama","messages":[]}`)},
+	a.noteRefusal(&failoverCall{r: httptest.NewRequest("POST", "/v1/chat/completions", nil), body: []byte(`{"model":"groq/llama","messages":[]}`)},
 		accountTry{conn: c, model: "llama"},
 		&http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}})
 
@@ -441,7 +444,7 @@ func TestParkA429IsNotAStrike(t *testing.T) {
 	for i := 0; i < overloadThreshold+1; i++ {
 		h := http.Header{}
 		h.Set("Retry-After", "600")
-		a.noteRefusal(&failoverCall{body: []byte(`{"model":"groq/llama"}`)}, accountTry{conn: c, model: "llama"},
+		a.noteRefusal(&failoverCall{r: httptest.NewRequest("POST", "/v1/chat/completions", nil), body: []byte(`{"model":"groq/llama"}`)}, accountTry{conn: c, model: "llama"},
 			&http.Response{StatusCode: http.StatusTooManyRequests, Header: h})
 	}
 	if !a.parks.overloadedUntil(c.ID, "llama").IsZero() {
@@ -452,5 +455,35 @@ func TestParkA429IsNotAStrike(t *testing.T) {
 	}
 	if got := a.parks.until(c.ID, "llama"); time.Until(got) < 590*time.Second {
 		t.Errorf("the 429 park is %s away, want the provider's 600s untouched", time.Until(got))
+	}
+}
+
+// The line that records an overload park carries the req_id of the request whose
+// answer reached the threshold, so one grep follows the park to its cause.
+func TestOverloadParkLogLineCarriesTheRequestID(t *testing.T) {
+	u := &overloadUpstream{calls: map[string]int{}, status: map[string]int{"ka": 503}}
+	url := u.start(t)
+	s, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	defer s.Close()
+	s.CreateConnection("groq", "a", "ka")
+	var out syncBuffer
+	logger := slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	_, h := newServerWithLog(s, map[string]string{"groq": url}, nil, logger)
+	var rec *httptest.ResponseRecorder
+	for i := 0; i < overloadThreshold; i++ {
+		rec = postV1(h, `{"model":"groq/llama","messages":[]}`)
+	}
+	id := rec.Header().Get("Request-Id")
+	found := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, "msg=proxy.account.overload.park") {
+			found = true
+			if id == "" || !strings.Contains(line, "req_id="+id) {
+				t.Errorf("park line lacks req_id=%q: %s", id, line)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no proxy.account.overload.park line in:\n%s", out.String())
 	}
 }

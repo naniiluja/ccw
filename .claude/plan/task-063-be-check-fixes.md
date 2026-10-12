@@ -41,3 +41,10 @@ Viết lại `TestFrontFaceBurstStartsOneRecoveryAtATime` và chứng minh nó �
 
 ## Notes / best-practice sources
 - `bridge.go` đang 995 dòng, giới hạn 1000: đổi biến thành field không được thêm dòng ròng; nếu cần thì gom các hằng và field timing vào một struct nhỏ trong cùng file hoặc chuyển phần ghi log tiền tố sang file mới `be/internal/diabridge/prefix.go` (thêm vào danh sách file ở đây nếu làm).
+
+## Result notes (agent)
+- Guard-removal proof for `TestFrontFaceBurstStartsOneRecoveryAtATime`. The test's `deliver` clears the cooldown and records the peak of concurrent recoveries.
+  - Copy of `be/` with `if b.recovering.CompareAndSwap(false, true) {` replaced by `if true {`: `go test -count=3 -run TestFrontFaceBurstStartsOneRecoveryAtATime ./internal/diabridge/` printed `--- FAIL: TestFrontFaceBurstStartsOneRecoveryAtATime ... peak concurrent recoveries = 11, want 1` and `FAIL`.
+  - Real tree, same command: `ok  github.com/naniiluja/ccw/internal/diabridge 1.084s`.
+- Timings are now `Bridge.timing` (type `timings`), defaults are constants; `bridge.go` is 997 lines, so `prefix.go` was not needed.
+- `fallbacks`, `routing` and `vision` take `ctx` so their `config.bad` lines carry `req_id`.

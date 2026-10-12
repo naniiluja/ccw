@@ -35,11 +35,11 @@ const (
 )
 
 // fallbacks reads the stored chains; a missing or broken config maps nothing.
-func (a *api) fallbacks() map[string][]string {
+func (a *api) fallbacks(ctx context.Context) map[string][]string {
 	out := map[string][]string{}
 	if v, _ := a.store.GetSetting(fallbackKey); v != "" {
 		if err := json.Unmarshal([]byte(v), &out); err != nil {
-			a.logger().Warn("proxy.fallback.config.bad", "err", err)
+			a.logFor(ctx).Warn("proxy.fallback.config.bad", "err", err)
 			return map[string][]string{}
 		}
 	}
@@ -128,7 +128,7 @@ type fallbackStep struct {
 // back to, in order. A model already named, a model that no account serves,
 // one switched off in ccw and one the caller's key may not use are skipped.
 func (a *api) fallbackSteps(r *http.Request, req v1Request) []fallbackStep {
-	chain := a.fallbacks()[req.model]
+	chain := a.fallbacks(r.Context())[req.model]
 	tried := map[string]bool{req.model: true}
 	var steps []fallbackStep
 	for _, m := range chain {
@@ -212,7 +212,7 @@ func withCallerModel(r *http.Request, model string) *http.Request {
 
 // getFallback serves the stored chains.
 func (a *api) getFallback(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, a.fallbacks())
+	writeJSON(w, a.fallbacks(r.Context()))
 }
 
 // setFallback replaces the chains. Every target is a "<provider>/<model>" of a

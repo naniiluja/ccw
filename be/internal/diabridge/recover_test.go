@@ -214,23 +214,42 @@ func TestClosingTheBridgeCancelsBackgroundRecovery(t *testing.T) {
 // A burst of front-face requests runs one recovery at a time.
 func TestFrontFaceBurstStartsOneRecoveryAtATime(t *testing.T) {
 	b := startBridge(t)
-	var started atomic.Int32
+	var running, peak atomic.Int32
 	release := make(chan struct{})
-	b.recover = &recoverer{deliver: func(ctx context.Context) {
-		started.Add(1)
+	r := &recoverer{}
+	r.deliver = func(ctx context.Context) {
+		n := running.Add(1)
+		defer running.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		// Clear the cooldown so that any second recovery goroutine would also
+		// deliver; only the front-face guard keeps the peak at one.
+		r.mu.Lock()
+		r.lastAt = time.Time{}
+		r.mu.Unlock()
 		select {
 		case <-release:
 		case <-ctx.Done():
 		}
-	}}
+	}
+	b.recover = r
 	recoveryPath(t)
 	b.portFile = portFilePath()
+	postFront(b)
+	deadline := time.Now().Add(3 * time.Second)
+	for running.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	for i := 0; i < 10; i++ {
 		postFront(b)
+		time.Sleep(20 * time.Millisecond)
 	}
-	time.Sleep(300 * time.Millisecond)
-	if n := started.Load(); n != 1 {
-		t.Errorf("recoveries started = %d, want 1", n)
+	if n := peak.Load(); n != 1 {
+		t.Errorf("peak concurrent recoveries = %d, want 1", n)
 	}
 	close(release)
 }

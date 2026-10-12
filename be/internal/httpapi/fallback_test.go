@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -193,7 +194,7 @@ func TestFallbackAPIRefusesBadInput(t *testing.T) {
 			if rec := sendAs(h, "POST", "/api/fallback", c.body, "machine-tok"); rec.Code != http.StatusBadRequest {
 				t.Errorf("code = %d, want 400, body %s", rec.Code, rec.Body.String())
 			}
-			if len(a.fallbacks()) != 0 {
+			if len(a.fallbacks(context.Background())) != 0 {
 				t.Error("a refused body was stored")
 			}
 		})
@@ -206,7 +207,7 @@ func TestFallbackAPIRefusesADashboardKeyToWrite(t *testing.T) {
 	if rec := sendAs(h, "POST", "/api/fallback", `{"groq/ma":["groq/mb"]}`, k.Key); rec.Code != http.StatusForbidden {
 		t.Errorf("POST with a dashboard key = %d, want 403", rec.Code)
 	}
-	if len(a.fallbacks()) != 0 {
+	if len(a.fallbacks(context.Background())) != 0 {
 		t.Error("a dashboard key set the fallback")
 	}
 	if rec := sendAs(h, "GET", "/api/fallback", "", k.Key); rec.Code != 200 {

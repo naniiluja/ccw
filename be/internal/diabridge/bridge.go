@@ -66,22 +66,22 @@ const maxBody = 32 << 20
 // refusal is a short JSON object, so anything larger is cut rather than held.
 const maxErrBody = 1 << 20
 
-// Deadlines of the handler hop. They are variables only so tests can shorten
-// them; nothing changes them at run time.
-var (
-	// handlerHeaderTimeout bounds the wait for the handler's response headers.
-	// A handler that took the connection and says nothing is a dead turn, and
-	// the caller is answered 503 so ccw fails over instead of hanging.
-	handlerHeaderTimeout = 30 * time.Second
-	// firstByteTimeout bounds the wait for the first body byte once the
-	// handler has answered 200. The model may think for a long time, and pings
-	// keep the caller's stream alive meanwhile, so this is the generous one.
-	firstByteTimeout = 2 * time.Minute
-	// pingInterval is how often a streaming caller is sent a ping while the
-	// handler has not produced its first byte. Claude Code drops a stream that
-	// is idle for 20 seconds, so this stays well under that.
-	pingInterval = 10 * time.Second
+// Default deadlines of the handler hop. Each Bridge carries its own copy in
+// timings, so a test can shorten them on one bridge without touching the rest.
+const (
+	// defaultHeaderTimeout bounds the wait for the handler's headers; a silent
+	// handler is a dead turn and the caller is answered 503 to fail over.
+	defaultHeaderTimeout = 30 * time.Second
+	// defaultFirstByteTimeout bounds the wait for the first body byte after a
+	// 200; the model may think long and pings keep the stream alive meanwhile.
+	defaultFirstByteTimeout = 2 * time.Minute
+	// defaultPingInterval is the ping cadence before the first byte; Claude
+	// Code drops a stream idle for 20 seconds, so it stays well under that.
+	defaultPingInterval = 10 * time.Second
 )
+
+// timings are the deadlines of one Bridge's handler hop.
+type timings struct{ header, firstByte, ping time.Duration }
 
 // noHandlerMsg is what ccw sees when no gateway is live.
 //
@@ -121,6 +121,7 @@ type Bridge struct {
 	backAddr  string
 	portFile  string
 	recover   *recoverer
+	timing    timings
 	client    *http.Client
 
 	// ctx is cancelled by Close and bounds background recovery. recovering is
@@ -138,17 +139,18 @@ type Bridge struct {
 // New returns a Bridge that reads gateway files from the default path.
 func New() *Bridge {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Bridge{portFile: portFilePath(), recover: newRecoverer(), client: newHandlerClient(), ctx: ctx, cancel: cancel}
+	t := timings{defaultHeaderTimeout, defaultFirstByteTimeout, defaultPingInterval}
+	return &Bridge{portFile: portFilePath(), recover: newRecoverer(), timing: t, client: newHandlerClient(t.header), ctx: ctx, cancel: cancel}
 }
 
 // newHandlerClient returns the client for the handler hop. It is its own
 // client rather than http.DefaultClient so the header deadline applies to this
 // hop only, and it never goes through a proxy: the handler is on loopback.
 // There is no overall timeout, because a long answer streams for minutes.
-func newHandlerClient() *http.Client {
+func newHandlerClient(header time.Duration) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
-	tr.ResponseHeaderTimeout = handlerHeaderTimeout
+	tr.ResponseHeaderTimeout = header
 	return &http.Client{Transport: tr}
 }
 
@@ -342,7 +344,7 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 		var nerr net.Error
 		if errors.As(err, &nerr) && nerr.Timeout() {
 			slog.Warn("diabridge.handler.timeout", "phase", "headers", "model", model,
-				"timeout_ms", handlerHeaderTimeout.Milliseconds())
+				"timeout_ms", b.timing.header.Milliseconds())
 		}
 		writeErr(w, http.StatusServiceUnavailable, noHandlerMsg)
 		return
@@ -350,7 +352,7 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 
 	if isStream {
-		relayStream(r.Context(), w, resp, reverse)
+		relayStream(r.Context(), w, resp, reverse, b.timing)
 		return
 	}
 
@@ -372,7 +374,7 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 // Headers are already sent once the stream starts, so a failure after that
 // point can only be reported inside the stream: a cut, or a handler that never
 // starts, ends with the Anthropic error event a client reads as a dropped turn.
-func relayStream(ctx context.Context, w http.ResponseWriter, resp *http.Response, reverse map[string]string) {
+func relayStream(ctx context.Context, w http.ResponseWriter, resp *http.Response, reverse map[string]string, tm timings) {
 	copyHeader(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	flush := writerFlusher{w}
@@ -380,7 +382,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, resp *http.Response
 	if len(reverse) > 0 {
 		src = &restoredBody{body: resp.Body, reverse: reverse}
 	}
-	got, ok := awaitFirstChunk(ctx, w, src, resp)
+	got, ok := awaitFirstChunk(ctx, w, src, resp, tm)
 	if !ok {
 		return
 	}
@@ -411,12 +413,12 @@ type chunkRead struct {
 }
 
 // awaitFirstChunk waits for the handler's first byte. Until it comes, the
-// caller of a successful stream is sent a ping every pingInterval, because
+// caller of a successful stream is sent a ping every tm.ping, because
 // Claude Code drops a stream that stays silent for 20 seconds while the model
 // may think for longer. It reports false when the wait ended without data: the
-// caller left, or the handler stayed silent past firstByteTimeout, in which
+// caller left, or the handler stayed silent past tm.firstByte, in which
 // case the caller is told with an error event.
-func awaitFirstChunk(ctx context.Context, w http.ResponseWriter, src io.Reader, resp *http.Response) (chunkRead, bool) {
+func awaitFirstChunk(ctx context.Context, w http.ResponseWriter, src io.Reader, resp *http.Response, tm timings) (chunkRead, bool) {
 	got := make(chan chunkRead, 1)
 	go func() {
 		buf := make([]byte, 32*1024)
@@ -428,9 +430,9 @@ func awaitFirstChunk(ctx context.Context, w http.ResponseWriter, src io.Reader, 
 			}
 		}
 	}()
-	ticker := time.NewTicker(pingInterval)
+	ticker := time.NewTicker(tm.ping)
 	defer ticker.Stop()
-	deadline := time.NewTimer(firstByteTimeout)
+	deadline := time.NewTimer(tm.firstByte)
 	defer deadline.Stop()
 	for {
 		select {
@@ -443,7 +445,7 @@ func awaitFirstChunk(ctx context.Context, w http.ResponseWriter, src io.Reader, 
 			}
 		case <-deadline.C:
 			slog.Warn("diabridge.handler.timeout", "phase", "first_byte",
-				"timeout_ms", firstByteTimeout.Milliseconds())
+				"timeout_ms", tm.firstByte.Milliseconds())
 			// Closing the body unblocks the read still waiting on it.
 			_ = resp.Body.Close()
 			writeStreamError(w, "dia handler sent nothing before the deadline")

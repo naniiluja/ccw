@@ -719,7 +719,7 @@ func (a *api) sendWithRecovery(fc *failoverCall, acc accountTry, call *upstreamC
 // spent quota and a refreshed one must be tried again, and every answer counts
 // toward the overload park (noteOverload).
 func (a *api) noteRefusal(fc *failoverCall, acc accountTry, resp *http.Response) {
-	a.noteOverload(acc.conn, refusalModel(fc, acc), resp)
+	a.noteOverload(fc.r.Context(), acc.conn, refusalModel(fc, acc), resp)
 	if resp.StatusCode == http.StatusUnauthorized {
 		// A refused credential is not a spent quota, so every park this account
 		// holds must go: a 401 says the account itself cannot answer, which is a
