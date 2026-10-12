@@ -34,6 +34,6 @@ Yêu cầu: làm bridge bền hơn, khớp hợp đồng của Claude Code, họ
 | 057 | Tab định tuyến trên dashboard | fe | `pnpm -C fe lint && typecheck && test && build` | 056 | in-review |
 | 058 | Chuỗi fallback model (backend) | store + httpapi | `go test -race ./internal/httpapi/ -run 'Fallback|Failover|AdminRoutes|OpenAPI'` | 056 | in-review |
 | 059 | Vision fusion (backend) | httpapi | `go test -race ./internal/httpapi/ -run 'Vision|AdminRoutes|OpenAPI'` | 058 | in-review |
-| 060 | Tab fallback và vision trên dashboard | fe | `pnpm -C fe lint && typecheck && test && build` | 057, 059 | in-progress |
+| 060 | Tab fallback và vision trên dashboard | fe | `pnpm -C fe lint && typecheck && test && build` | 057, 059 | in-review |
 | 062 | Giữ nguyên tiền tố prompt để Dia cache được (turn system giữa hội thoại đổi tại chỗ, log tiền tố) | translate + diabridge | `go test -race ./internal/translate/ ./internal/diabridge/`, golden Zen không đổi | 052 | in-review |
-| 061 | Đồng bộ spec và kiểm đầu cuối | spec + build nhúng | `bash scripts/ui-build.sh && bash scripts/check.sh` | 050, 051, 052, 054, 055, 057, 058, 059, 060, 062 | todo |
+| 061 | Đồng bộ spec và kiểm đầu cuối | spec + build nhúng | `bash scripts/ui-build.sh && bash scripts/check.sh` | 050, 051, 052, 054, 055, 057, 058, 059, 060, 062 | in-progress |
