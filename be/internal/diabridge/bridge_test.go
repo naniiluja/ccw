@@ -688,3 +688,275 @@ func TestBridgePassesTheBodyThroughUntouched(t *testing.T) {
 		t.Errorf("handler saw body %q, want %q", seen, body)
 	}
 }
+
+// assembled is the non-streaming Anthropic Messages reply assembleSSE builds,
+// decoded so a test can read its fields instead of matching raw JSON.
+type assembled struct {
+	ID         string `json:"id"`
+	Type       string `json:"type"`
+	Role       string `json:"role"`
+	Model      string `json:"model"`
+	StopReason string `json:"stop_reason"`
+	Content    []struct {
+		Type      string          `json:"type"`
+		ID        string          `json:"id"`
+		Name      string          `json:"name"`
+		Text      string          `json:"text"`
+		Thinking  string          `json:"thinking"`
+		Signature string          `json:"signature"`
+		Data      string          `json:"data"`
+		Input     json.RawMessage `json:"input"`
+	} `json:"content"`
+	Usage struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+	} `json:"usage"`
+}
+
+// assemble replies with the given SSE lines, so one test can pin one branch of
+// the assembler. Every line is written as its own flushed chunk, the way the
+// handler produces them.
+func assemble(t *testing.T, lines ...string) *assembled {
+	t.Helper()
+	b := &strings.Builder{}
+	for _, line := range lines {
+		b.WriteString(line)
+		b.WriteString("\n")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl := w.(http.Flusher)
+		for _, line := range strings.Split(b.String(), "\n") {
+			fmt.Fprintln(w, line)
+			fl.Flush()
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	bridge := startBridge(t)
+	writeGateway(t, portOf(t, srv.URL), "sk-test")
+
+	resp, raw := postBack(t, bridge, `{"model":"claude-opus-4-8"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, raw)
+	}
+	var got assembled
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("decode assembled reply: %v (%s)", err, raw)
+	}
+	return &got
+}
+
+func TestAssembleAPingEventChangesNothing(t *testing.T) {
+	// Vertex sends ping events to hold the stream open while the model thinks.
+	// They carry no content and no stop reason, so a reply that only differs by
+	// having had them interleaved must read the same.
+	got := assemble(t,
+		`data: {"type":"message_start","message":{"id":"msg_p","model":"claude-opus-4-8","role":"assistant","usage":{"input_tokens":3}}}`,
+		`data: {"type":"ping"}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"ping"}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK"}}`,
+		`data: {"type":"ping"}`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}`,
+	)
+
+	if got.ID != "msg_p" || got.Model != "claude-opus-4-8" || got.Role != "assistant" {
+		t.Errorf("message = %q/%q/%q, want msg_p/claude-opus-4-8/assistant", got.ID, got.Model, got.Role)
+	}
+	if len(got.Content) != 1 || got.Content[0].Type != "text" || got.Content[0].Text != "OK" {
+		t.Errorf("content = %+v, want one text block OK", got.Content)
+	}
+	if got.StopReason != "end_turn" {
+		t.Errorf("stop_reason = %q, want end_turn", got.StopReason)
+	}
+	if got.Usage.InputTokens != 3 || got.Usage.OutputTokens != 4 {
+		t.Errorf("usage = %+v, want 3 in / 4 out", got.Usage)
+	}
+}
+
+func TestAssembleAnErrorEventKeepsWhatArrivedAndTheDefaultStopReason(t *testing.T) {
+	// An error event carries the upstream's own message in a field the
+	// assembler does not read. It must not be mistaken for a stop reason, so a
+	// turn that failed mid-answer keeps the blocks it did produce and the
+	// default end_turn rather than inventing one.
+	got := assemble(t,
+		`data: {"type":"message_start","message":{"id":"msg_e","model":"claude-opus-4-8"}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half an ans"}}`,
+		`data: {"type":"error","error":{"type":"overloaded_error","message":"upstream is overloaded"}}`,
+	)
+
+	if len(got.Content) != 1 || got.Content[0].Text != "half an ans" {
+		t.Errorf("content = %+v, want the text that arrived before the error", got.Content)
+	}
+	if got.StopReason != "end_turn" {
+		t.Errorf("stop_reason = %q, want the default end_turn, not a value read off the error", got.StopReason)
+	}
+	if got.Usage.OutputTokens != 0 {
+		t.Errorf("output_tokens = %d, want 0 when no message_delta arrived", got.Usage.OutputTokens)
+	}
+}
+
+func TestAssembleAMissingMessageDeltaFallsBackToTheDefaults(t *testing.T) {
+	// A turn cut before message_delta carries no stop reason and no output
+	// count. The reply still has to be a valid Messages object, so the
+	// assembler supplies both itself instead of leaving them absent.
+	got := assemble(t,
+		`data: {"type":"message_start","message":{"id":"msg_d","model":"claude-opus-4-8"}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}`,
+	)
+
+	if got.Type != "message" || got.Role != "assistant" {
+		t.Errorf("type/role = %q/%q, want message/assistant", got.Type, got.Role)
+	}
+	if got.StopReason != "end_turn" {
+		t.Errorf("stop_reason = %q, want the default end_turn", got.StopReason)
+	}
+	if got.Usage.InputTokens != 0 || got.Usage.OutputTokens != 0 {
+		t.Errorf("usage = %+v, want zeros when the stream carried none", got.Usage)
+	}
+	if len(got.Content) != 1 || got.Content[0].Text != "done" {
+		t.Errorf("content = %+v, want the one text block", got.Content)
+	}
+}
+
+func TestAssembleAStreamCutMidBlockKeepsTheTextItGot(t *testing.T) {
+	// The handler's listener dies with its turn, so the stream can end without a
+	// content_block_stop. Everything already sent still has to reach the caller:
+	// dropping the open block would answer a question with nothing.
+	got := assemble(t,
+		`data: {"type":"message_start","message":{"id":"msg_c","model":"claude-opus-4-8"}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"the first half"}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" and no more"}}`,
+	)
+
+	if len(got.Content) != 1 {
+		t.Fatalf("content = %+v, want the block that never stopped", got.Content)
+	}
+	if got.Content[0].Text != "the first half and no more" {
+		t.Errorf("text = %q, want both deltas that arrived", got.Content[0].Text)
+	}
+}
+
+func TestAssembleASignatureCarriesThinkingWithIt(t *testing.T) {
+	// A thinking block is signed by the upstream. Dropping the signature leaves
+	// the reasoning a caller cannot verify, so it travels with the block.
+	got := assemble(t,
+		`data: {"type":"message_start","message":{"id":"msg_s","model":"claude-opus-4-8"}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"weighing"}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-abc"}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+	)
+
+	if len(got.Content) != 1 {
+		t.Fatalf("content = %+v, want one thinking block", got.Content)
+	}
+	if got.Content[0].Type != "thinking" || got.Content[0].Thinking != "weighing" {
+		t.Errorf("block = %+v, want the thinking that was streamed", got.Content[0])
+	}
+	if got.Content[0].Signature != "sig-abc" {
+		t.Errorf("signature = %q, want sig-abc", got.Content[0].Signature)
+	}
+}
+
+func TestAssembleARedactedThinkingBlockKeepsItsPlace(t *testing.T) {
+	// A redacted block has no readable content, but it holds the index of the
+	// reasoning it replaced, so dropping it would shift every later block.
+	got := assemble(t,
+		`data: {"type":"message_start","message":{"id":"msg_r","model":"claude-opus-4-8"}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"encrypted"}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"after"}}`,
+	)
+
+	if len(got.Content) != 2 {
+		t.Fatalf("content = %+v, want the redacted block and the text after it", got.Content)
+	}
+	if got.Content[0].Type != "redacted_thinking" {
+		t.Errorf("first block = %+v, want redacted_thinking", got.Content[0])
+	}
+	if got.Content[1].Type != "text" || got.Content[1].Text != "after" {
+		t.Errorf("second block = %+v, want the text that followed", got.Content[1])
+	}
+}
+
+func TestAssembleSkipsIndexesTheStreamNeverOpened(t *testing.T) {
+	// A delta can arrive for an index whose start was lost. The gap must not
+	// become an empty block in the reply, and the block that does have a start
+	// must still be assembled.
+	got := assemble(t,
+		`data: {"type":"message_start","message":{"id":"msg_g","model":"claude-opus-4-8"}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"first"}}`,
+		`data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"third"}}`,
+	)
+
+	if len(got.Content) != 2 {
+		t.Fatalf("content = %+v, want the two blocks the stream opened", got.Content)
+	}
+	if got.Content[0].Text != "first" || got.Content[1].Text != "third" {
+		t.Errorf("content = %+v, want first then third, with no gap block", got.Content)
+	}
+}
+
+func TestAssembleDropsAnEmptyTextBlock(t *testing.T) {
+	// Vertex opens a block before it has anything to put in it. An empty text
+	// block in the reply would be a block the model never wrote.
+	got := assemble(t,
+		`data: {"type":"message_start","message":{"id":"msg_t","model":"claude-opus-4-8"}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_stop","index":0}`,
+		`data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"kept"}}`,
+	)
+
+	if len(got.Content) != 1 || got.Content[0].Text != "kept" {
+		t.Errorf("content = %+v, want only the block that has text", got.Content)
+	}
+}
+
+func TestAssembleAnUnsupportedStatusRelaysTheBodyUnchanged(t *testing.T) {
+	// A refusal from the gateway is already the shape the caller should read, so
+	// the bridge relays its status and body rather than assembling an empty
+	// message over the top of it.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"error":{"type":"rate_limit_error","message":"slow down"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	b := startBridge(t)
+	writeGateway(t, portOf(t, srv.URL), "sk-test")
+
+	resp, raw := postBack(t, b, `{"model":"claude-opus-4-8"}`)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("status = %d, want the gateway's 429", resp.StatusCode)
+	}
+	if raw != `{"error":{"type":"rate_limit_error","message":"slow down"}}` {
+		t.Errorf("body = %s, want the gateway's own body byte for byte", raw)
+	}
+}
+
+func TestAssembleAnErrorStatusWithNoBodyStillCarriesTheStatus(t *testing.T) {
+	// A 500 with nothing behind it must still reach the caller as a 500, not as
+	// a 200 holding an empty assembled message.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	b := startBridge(t)
+	writeGateway(t, portOf(t, srv.URL), "sk-test")
+
+	resp, raw := postBack(t, b, `{"model":"claude-opus-4-8"}`)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("status = %d, want the gateway's 500", resp.StatusCode)
+	}
+	if raw != "" {
+		t.Errorf("body = %q, want it empty as the gateway sent it", raw)
+	}
+}

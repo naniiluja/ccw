@@ -51,8 +51,8 @@ const defaultPortFile = "/tmp/dia-handler.json"
 // file.
 const portFileEnv = "DIA_HANDLER_PORT_FILE"
 
-// endpointPath is the shape Dia's handler expects: Bedrock/Vertex raw prediction
-// requires streaming.
+// endpointPath is the shape Dia's handler expects. Dia reaches its model
+// through Vertex, whose raw prediction endpoint requires streaming.
 const endpointPath = "v1/projects/p/locations/l/publishers/anthropic/models/%s:streamRawPredict"
 
 // maxBody bounds the request the back face reads, matching the ceiling ccw
@@ -256,7 +256,7 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	reverse := reverseMapping(renamed)
 
 	isStream, _ := parsed["stream"].(bool)
-	// Dia's Bedrock upstream only serves streamRawPredict; non-streaming callers
+	// Dia's Vertex gateway only serves streamRawPredict; non-streaming callers
 	// are served by assembling the SSE chunks back into standard Messages JSON.
 	parsed["stream"] = true
 
@@ -279,8 +279,8 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	out.Header.Set("Content-Type", "application/json")
 	out.Header.Set("Authorization", bearer(g.Token))
 	out.Header.Set("Anthropic-Version", "vertex-2023-10-16")
-	// Dia's Bedrock endpoint does not take Anthropic-Beta headers and rejects
-	// beta flags with an HTTP 400.
+	// Dia's Vertex endpoint takes no Anthropic-Beta header and rejects beta
+	// flags with an HTTP 400.
 	resp, err := http.DefaultClient.Do(out)
 	// A dial failure means the turn that built this gateway is over. Answering
 	// 503 keeps ccw's failover moving: it retries 503 and moves to the next
@@ -674,11 +674,11 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 // diaModels are the models Dia's gateway serves on every hop of a turn, each
 // measured by switching to it after another model had already run.
 //
-// claude-sonnet-5-5 is deliberately absent. The handler routes to Bedrock for
-// the first model of a turn and to Vertex for every model switch after that,
-// and Vertex answers 400 "not whitelisted for use-case [dia-browser]" for that
-// one name. Offering it would mean a model that answers most turns and then
-// fails the moment a session changes model.
+// claude-sonnet-5-5 is deliberately absent. Dia's handler builds exactly one
+// gateway per turn and it is a Vertex one, and Vertex answers 400 "not
+// whitelisted for use-case [dia-browser]" for that one name. Offering it would
+// mean a model that answers most turns and then fails the moment a session
+// changes model.
 var diaModels = []string{
 	"claude-opus-5-5",
 	"claude-opus-5",
