@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -349,5 +350,64 @@ func TestCountTokensIsEstimatedForAnOpenAIProvider(t *testing.T) {
 		strings.NewReader(`{"model":"groq/m","messages":[{"role":"user","content":"hello there"}]}`)))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"input_tokens":`) || called {
 		t.Errorf("code=%d body=%s upstream called=%v", rec.Code, rec.Body.String(), called)
+	}
+}
+
+// A stream the provider cuts mid-way ends with an error event for a caller on
+// the Anthropic shape, so its SDK sees a failure instead of a clean short
+// stream; an OpenAI caller gets no such event.
+func TestProxyStreamCutTellsAnAnthropicCaller(t *testing.T) {
+	cases := []struct {
+		name      string
+		provider  string
+		path      string
+		body      string
+		wantEvent bool
+	}{
+		{"anthropic caller", "claude", "/v1/messages", `{"model":"claude/claude-x","stream":true,"max_tokens":5,"messages":[{"role":"user","content":"hi"}]}`, true},
+		{"openai caller", "groq", "/v1/chat/completions", `{"model":"groq/llama","stream":true,"messages":[]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\"}\n\n")
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}))
+			defer up.Close()
+			s, _ := store.Open(filepath.Join(t.TempDir(), "t.db"))
+			defer s.Close()
+			s.CreateConnection(tc.provider, "a", "ka")
+			h := New(s, map[string]string{tc.provider: up.URL})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, loopbackRequest("POST", tc.path, strings.NewReader(tc.body)))
+			out := rec.Body.String()
+			if !tc.wantEvent {
+				if strings.Contains(out, "event: error") {
+					t.Fatalf("an OpenAI caller got an Anthropic error event: %s", out)
+				}
+				return
+			}
+			i := strings.LastIndex(out, "event: error\ndata: ")
+			if i < 0 {
+				t.Fatalf("no error event after the cut: %q", out)
+			}
+			var ev struct {
+				Type  string `json:"type"`
+				Error struct {
+					Type    string `json:"type"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			data := strings.TrimSpace(strings.TrimPrefix(out[i:], "event: error\ndata: "))
+			if err := json.Unmarshal([]byte(data), &ev); err != nil {
+				t.Fatalf("error event data %q: %v", data, err)
+			}
+			if ev.Type != "error" || ev.Error.Type != "api_error" || ev.Error.Message == "" {
+				t.Errorf("error event = %+v", ev)
+			}
+		})
 	}
 }
