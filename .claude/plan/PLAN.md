@@ -22,12 +22,12 @@ Yêu cầu: làm bridge bền hơn, khớp hợp đồng của Claude Code, họ
 ## Task backlog: ổn định và định tuyến (in execution order)
 | # | Slice | Layers | Gate (tests green) | Depends on | Status |
 |---|-------|--------|--------------------|-----------|--------|
-| 048 | Tách `assembleSSE` và sửa comment Bedrock | diabridge (refactor) | `go test -race -count=3 ./internal/diabridge/` | — | todo |
+| 048 | Tách `assembleSSE` và sửa comment Bedrock | diabridge (refactor) | `go test -race -count=3 ./internal/diabridge/` | — | in-progress |
 | 049 | Bridge bền: timeout, event error, ping keepalive | diabridge | `go test -race ./internal/diabridge/` | 048 | todo |
 | 050 | Hủy theo context cho osascript và goroutine recover | diabridge | `go test -race -count=3 ./internal/diabridge/` | 049 | todo |
-| 051 | Dia bỏ các field đi cặp với beta | diabridge compat | `go test -race ./internal/diabridge/` | — | todo |
-| 052 | `HealAnthropic` giữ khối attribution đầu `system` | translate | `go test -race ./internal/translate/` | — | todo |
-| 053 | Hợp nhất hai danh sách retry | upstream + httpapi (refactor) | `go test -race ./internal/upstream/ ./internal/httpapi/ -run 'Failover|V1|Retry'` | — | todo |
+| 051 | Dia bỏ các field đi cặp với beta | diabridge compat | `go test -race ./internal/diabridge/` | — | in-progress |
+| 052 | `HealAnthropic` giữ khối attribution đầu `system` | translate | `go test -race ./internal/translate/` | — | in-progress |
+| 053 | Hợp nhất hai danh sách retry | upstream + httpapi (refactor) | `go test -race ./internal/upstream/ ./internal/httpapi/ -run 'Failover|V1|Retry'` | — | in-progress |
 | 054 | Cooldown theo tài khoản cho 5xx và 529 | httpapi | `go test -race ./internal/httpapi/ -run 'Park|Failover'` | 053 | todo |
 | 055 | Stream cụt báo bằng event error cho caller Anthropic | httpapi | `go test -race ./internal/httpapi/ -run 'Proxy|Stream|Failover'` | 054 | todo |
 | 056 | Định tuyến theo loại request (backend) | store + httpapi + docs | `go test -race ./internal/httpapi/ -run 'Routing|AdminRoutes|OpenAPI'` | 053 | todo |
