@@ -91,6 +91,7 @@ func (a *api) v1(w http.ResponseWriter, r *http.Request) {
 		refusal.write(w)
 		return
 	}
+	a.fuseVision(r, &req, targets)
 	// The client's own request, before ccw changes anything, is what shows
 	// a tool adding or dropping a field.
 	if watched(targets[0].Provider) {

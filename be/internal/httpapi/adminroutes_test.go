@@ -19,6 +19,7 @@ var adminAPIRoutes = []struct{ method, path, body string }{
 	{"POST", "/api/providers/groq/rotation", `{"mode":"fallback"}`},
 	{"POST", "/api/routing", `{"think":"groq/qwen-qwq"}`},
 	{"POST", "/api/fallback", `{"groq/a":["groq/b"]}`},
+	{"POST", "/api/vision", `{"model":"groq/a","noVision":["groq/b"]}`},
 	{"POST", "/api/providers/groq/model-policy", `{"autoTest":false,"onlyFree":true}`},
 	{"POST", "/api/providers/groq/models/active", `{"models":["llama"],"active":true}`},
 	{"POST", "/api/providers/groq/models/delete", `{"models":["llama"]}`},

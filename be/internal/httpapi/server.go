@@ -34,6 +34,9 @@ type api struct {
 	store *store.Store
 	// baseOverride redirects a provider to a test server. Nil in production.
 	baseOverride map[string]string
+	// visionTimeout bounds the describing calls of one request; zero means
+	// defaultVisionTimeout. Tests shorten it.
+	visionTimeout time.Duration
 	// auth gates the server. Nil means no gate (loopback use).
 	auth *auth.Config
 	// rrMu guards rrNext, the rotation cursors: per provider ("p:"), or per
@@ -265,6 +268,8 @@ func (a *api) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/providers/{id}/rotation", a.requireAdmin(a.setRotation))
 	mux.HandleFunc("GET /api/routing", a.requireToken(a.getRouting))
 	mux.HandleFunc("POST /api/routing", a.requireAdmin(a.setRouting))
+	mux.HandleFunc("GET /api/vision", a.requireToken(a.getVision))
+	mux.HandleFunc("POST /api/vision", a.requireAdmin(a.setVision))
 	mux.HandleFunc("GET /api/fallback", a.requireToken(a.getFallback))
 	mux.HandleFunc("POST /api/fallback", a.requireAdmin(a.setFallback))
 	mux.HandleFunc("GET /providers/{id}/model-policy", a.requireSession(a.getModelPolicy))
