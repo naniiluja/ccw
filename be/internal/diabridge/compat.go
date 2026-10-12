@@ -16,6 +16,11 @@ package diabridge
 //     ("thinking.type.enabled" is not supported for this model); it takes
 //     thinking.type=adaptive plus an output_config effort level instead. A fixed
 //     budget from the caller is therefore folded into an effort level.
+//
+//  3. Beta-paired fields. Some request fields are only valid alongside the beta
+//     header that introduced them, which the bridge does not send. A newer
+//     Claude Code client puts several in every request, so they are taken out
+//     rather than answered with a 400: see stripBetaFields.
 
 import (
 	"encoding/json"
@@ -133,7 +138,46 @@ func applyCompat(body map[string]any) map[string]string {
 		}
 	}
 	adaptThinking(body)
+	stripBetaFields(body)
 	return renamed
+}
+
+// droppedOutputConfig are the output_config fields that are only valid behind the
+// beta header they were introduced with, which the bridge does not send. The
+// gateway answers a field it does not know with a 400.
+var droppedOutputConfig = []string{"format", "task_budget"}
+
+// droppedToolFields are the per-tool fields likewise valid only behind a beta
+// header. A tool keeps its name, description and input_schema, so the model
+// still reads what the client declared.
+var droppedToolFields = []string{"strict", "defer_loading", "eager_input_streaming"}
+
+// stripBetaFields takes out the top-level request fields that are only valid
+// behind a beta header the bridge does not send. A request written by a newer
+// Claude Code client carries several of them, and one the gateway refuses ends
+// the handler turn with it.
+//
+// context_management goes whole: context editing is configured by the whole
+// field, and there is no part of it this gateway takes. Inside output_config the
+// effort level is the one field that stays, because it is how the gateway takes
+// a thinking budget (see adaptThinking); an output_config left with nothing else
+// is dropped rather than sent empty. Each tool loses its own beta-only fields
+// and keeps everything else, so the model still reads what the client declared.
+//
+// This runs after adaptThinking, which rebuilds output_config, so the effort
+// level it writes is the only field left in the object.
+func stripBetaFields(body map[string]any) {
+	delete(body, "context_management")
+	output, ok := body["output_config"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, field := range droppedOutputConfig {
+		delete(output, field)
+	}
+	if len(output) == 0 {
+		delete(body, "output_config")
+	}
 }
 
 // renameTools rewrites the request's tool list, plus every tool_use block and
@@ -177,6 +221,9 @@ func renameTools(body map[string]any) map[string]string {
 		}
 		taken[target] = name
 		t["name"] = target
+		for _, field := range droppedToolFields {
+			delete(t, field)
+		}
 		mapping[name] = target
 		kept = append(kept, t)
 	}
@@ -190,6 +237,9 @@ func renameTools(body map[string]any) map[string]string {
 		}
 		taken[slot] = name
 		t["name"] = slot
+		for _, field := range droppedToolFields {
+			delete(t, field)
+		}
 		mapping[name] = slot
 		kept = append(kept, t)
 	}
