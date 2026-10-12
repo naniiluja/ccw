@@ -15,6 +15,8 @@ Mục tiêu: log đủ cấu trúc để Claude grep **toàn bộ dấu vết** 
 - Mỗi **lời gọi qua ranh giới** (upstream, DB chậm) log cả vào và ra kèm `duration_ms`, theo mẫu `send`. `[review]`
 - Tên sự kiện dạng `<miền>.<hành động>[.<kết quả>]`, chữ thường: `proxy.upstream.start`, `oauth.refresh.fail`, `quota.claim.outcome`. `[review]` `grep -rhoE '\.(Info|Warn|Error|Debug)\("[^"]*"' --include='*.go' internal`.
 
+- Sự kiện thêm ở iteration bridge và định tuyến: `diabridge.cache.prefix`, `diabridge.handler.timeout`, `diabridge.stream.cut`, `proxy.route.class`, `proxy.fallback.start|done|skip|parked|config.bad`, `proxy.vision.start|done|skip|fail|config.bad`, `proxy.account.park`, `proxy.account.overload.park`. `[review]` `grep -rhoE '\.(Info|Warn|Error|Debug)\("(diabridge|proxy)[^"]*"' --include='*.go' internal | sort -u`.
+
 ## Log levels
 - `Error`: cần người can thiệp. `Warn`: bất thường nhưng đã xử lý. `Info`: mốc nghiệp vụ. `Debug`: chi tiết phát triển (handler mặc định không in). `[review]`
 
