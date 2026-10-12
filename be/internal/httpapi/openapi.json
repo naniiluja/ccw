@@ -111,6 +111,26 @@
         }
       }
     },
+    "/api/vision": {
+      "get": {
+        "summary": "Read the vision fusion config",
+        "description": "Any token, API key or session may read it.",
+        "responses": {
+          "200": { "description": "The vision config", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VisionConfig" } } } },
+          "401": { "description": "No or a wrong credential", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlainError" } } } }
+        }
+      },
+      "post": {
+        "summary": "Replace the vision fusion config",
+        "description": "Admin only: a session or the master token; a dashboard API key gets 403. A request with images for a model in noVision has each image described by the describing model and replaced by the text. At most 4 images of 4 MiB each; past that, or when the describing call fails or times out, the request is sent as it is.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VisionConfig" } } } },
+        "responses": {
+          "200": { "description": "The stored config", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VisionConfig" } } } },
+          "400": { "description": "A model that is not \"<provider>/<model>\" of a known provider, a noVision entry with whitespace, more than 100 entries, or a body over 64 KiB", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlainError" } } } },
+          "403": { "description": "A dashboard API key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlainError" } } } }
+        }
+      }
+    },
     "/api/routing": {
       "get": {
         "summary": "Read which model each request class goes to",
@@ -248,6 +268,14 @@
           "webSearch": { "type": "string", "description": "For a request that declares the hosted web search tool" },
           "image": { "type": "string", "description": "For a request with an image block" },
           "longContextThreshold": { "type": "integer", "minimum": 1, "default": 60000 }
+        }
+      },
+      "VisionConfig": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string", "description": "\"<provider>/<model>\" that describes images, or empty to turn fusion off" },
+          "noVision": { "type": "array", "maxItems": 100, "items": { "type": "string" }, "description": "Models that cannot read images, as the request names them (\"<provider>/<model>\" or a bare id)" }
         }
       },
       "FallbackConfig": {
