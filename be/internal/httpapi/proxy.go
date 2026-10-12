@@ -213,10 +213,23 @@ func streamBody(lg *slog.Logger, w http.ResponseWriter, resp *http.Response) []b
 				// A stream cut in the middle still reaches the caller as a 200
 				// with a short body, so only this line says why it stopped.
 				lg.Warn("proxy.stream.cut", "err", readErr)
+				tellAnthropicCaller(w, resp)
 			}
 			return tap.bytes()
 		}
 	}
+}
+
+// tellAnthropicCaller ends a cut SSE stream with an Anthropic error event, so
+// the caller's SDK reports a failure instead of taking a short stream for a
+// finished one. Other callers and non-SSE bodies are left as they are.
+func tellAnthropicCaller(w http.ResponseWriter, resp *http.Response) {
+	aw, ok := findAPIWriter(w)
+	if !ok || aw.shape != translate.Anthropic || !strings.Contains(resp.Header.Get("Content-Type"), "event-stream") {
+		return
+	}
+	io.WriteString(w, "event: error\ndata: "+`{"type":"error","error":{"type":"api_error","message":"upstream stream was cut before it finished"}}`+"\n\n")
+	_ = http.NewResponseController(w).Flush()
 }
 
 // respTap keeps the head and the tail of a response and drops the middle. Usage
