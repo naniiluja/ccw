@@ -1,7 +1,7 @@
 # Task 061: Đồng bộ spec sau iteration định tuyến và ổn định
 
 - **Vertical slice:** spec + build nhúng + kiểm đầu cuối
-- **Depends on:** 050, 051, 052, 054, 055, 057, 058, 059, 060
+- **Depends on:** 050, 051, 052, 054, 055, 057, 058, 059, 060, 062
 - **Spec refs:** toàn bộ `.claude/rules/*`, `CLAUDE.md`
 - **MCP to use:** claude-in-chrome (kiểm đầu cuối)
 - **Gate (must be GREEN before the next slice):** `bash scripts/ui-build.sh && bash scripts/check.sh` xanh; `wc -lc CLAUDE.md` dưới 200 dòng và 12KB
