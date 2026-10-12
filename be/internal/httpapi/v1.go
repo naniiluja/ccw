@@ -101,7 +101,7 @@ func (a *api) v1(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targets, start := a.startFor(req.model, targets)
-	a.failover(w, r.WithContext(context.WithValue(r.Context(), callerModelKey{}, req.model)), req.body, targets, start)
+	a.failoverChain(w, r, req, targets, start)
 }
 
 // v1Request is a /v1 call once its model is read: the body to send, the body
