@@ -10,7 +10,7 @@ import { ProviderDetail } from './provider-detail'
 import { ProviderList } from './provider-list'
 import { FallbackTab } from './fallback-tab'
 import { RoutingTab } from './routing-tab'
-import { fallbackStrings, routingStrings, visionStrings } from './strings'
+import { providersTab, fallbackStrings, routingStrings, visionStrings } from './strings'
 import { VisionTab } from './vision-tab'
 
 export default function ProvidersPage() {
@@ -36,7 +36,7 @@ export default function ProvidersPage() {
       />
       <Tabs defaultValue="providers">
         <TabsList>
-          <TabsTrigger value="providers">Nhà cung cấp</TabsTrigger>
+          <TabsTrigger value="providers">{providersTab}</TabsTrigger>
           <TabsTrigger value="routing">{routingStrings.tab}</TabsTrigger>
           <TabsTrigger value="fallback">{fallbackStrings.tab}</TabsTrigger>
           <TabsTrigger value="vision">{visionStrings.tab}</TabsTrigger>

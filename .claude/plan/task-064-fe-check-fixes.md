@@ -6,7 +6,7 @@
 - **MCP to use:** shadcn (tra Command, Popover có sẵn)
 - **Gate (must be GREEN before the next slice):** `pnpm -C fe lint && pnpm -C fe typecheck && pnpm -C fe test && pnpm -C fe build` xanh
 - **Touches UI:** yes
-- **Runtime evidence:**
+- **Runtime evidence:** `bash scripts/ui-build.sh` then `go run ./cmd/ccw -addr 127.0.0.1:20192 -db /tmp/ccw-064.db -dia-bridge-front ''` -> /ui/login 200. Real headless Chrome via rea capture_browser_scenario: form login -> /ui/providers -> tab Định tuyến -> open combobox Nền, typed groq/browser-test, chose the typed option, Lưu định tuyến -> goto /ui/providers again, tab Định tuyến, combobox Nền visible; sqlite3 settings row routing = {"background":"groq/browser-test",...,"longContextThreshold":60000} (persisted). Tab Fallback rendered (button Lưu fallback visible) and tab Vision clicked without error. No page errors; only a Chrome verbose console note about password form username field. Not exercised in the browser: editing or saving Fallback and Vision.
 - **discipline:** off
 
 ## Goal (one sentence)

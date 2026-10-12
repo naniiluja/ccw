@@ -135,4 +135,23 @@ describe('fallback tab', () => {
     ).toBeInTheDocument()
     expect(screen.queryByText(/unknown provider/)).not.toBeInTheDocument()
   })
+
+  it('adds a target when the stored config already holds a mutual pair', async () => {
+    const bodies = mock()
+    server.use(
+      http.get('*/api/fallback', () =>
+        HttpResponse.json({ 'groq/a': ['groq/b'], 'groq/b': ['groq/a'] }),
+      ),
+    )
+    const user = await openTab()
+    await user.type(await screen.findByLabelText('Model nguồn'), 'gpt-5')
+    await user.click(screen.getByRole('button', { name: 'Thêm model' }))
+    const row = await screen.findByRole('group', { name: 'gpt-5' })
+    await user.type(within(row).getByLabelText('Đích mới'), 'cerebras/x')
+    await user.click(within(row).getByRole('button', { name: 'Thêm đích' }))
+    expect(within(row).queryByText('Chuỗi fallback tạo thành vòng lặp')).not.toBeInTheDocument()
+    await user.click(save())
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]['gpt-5']).toEqual(['cerebras/x'])
+  })
 })

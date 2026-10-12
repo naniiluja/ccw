@@ -32,8 +32,11 @@ function reaches(chains: Chains, from: string, goal: string): boolean {
   return false
 }
 
-const hasLoop = (chains: Chains) =>
-  Object.entries(chains).some(([src, ts]) => ts.some((t) => reaches(chains, t, src)))
+// closesLoop reports whether the new edge source -> target would close a cycle:
+// only a path from the target back to the source matters. Loops already in the
+// stored map are the server's business and must not block unrelated chains.
+const closesLoop = (chains: Chains, source: string, target: string) =>
+  reaches(chains, target, source)
 
 // targetSchema validates one new target against the chains it would join.
 const targetSchema = (source: string, chains: Chains) =>
@@ -47,7 +50,7 @@ const targetSchema = (source: string, chains: Chains) =>
       if (t === source) return issue(s.targetSelf)
       if (chain.includes(t)) return issue(s.targetDuplicate)
       if (chain.length >= maxTargets) return issue(s.targetTooMany)
-      if (hasLoop({ ...chains, [source]: [...chain, t] })) issue(s.loop)
+      if (closesLoop(chains, source, t)) issue(s.loop)
     })
 
 const sourceSchema = (chains: Chains) =>
