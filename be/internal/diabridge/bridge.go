@@ -59,6 +59,27 @@ const endpointPath = "v1/projects/p/locations/l/publishers/anthropic/models/%s:s
 // applies to a Messages call.
 const maxBody = 32 << 20
 
+// maxErrBody bounds the refusal body the bridge reads from the handler. A
+// refusal is a short JSON object, so anything larger is cut rather than held.
+const maxErrBody = 1 << 20
+
+// Deadlines of the handler hop. They are variables only so tests can shorten
+// them; nothing changes them at run time.
+var (
+	// handlerHeaderTimeout bounds the wait for the handler's response headers.
+	// A handler that took the connection and says nothing is a dead turn, and
+	// the caller is answered 503 so ccw fails over instead of hanging.
+	handlerHeaderTimeout = 30 * time.Second
+	// firstByteTimeout bounds the wait for the first body byte once the
+	// handler has answered 200. The model may think for a long time, and pings
+	// keep the caller's stream alive meanwhile, so this is the generous one.
+	firstByteTimeout = 2 * time.Minute
+	// pingInterval is how often a streaming caller is sent a ping while the
+	// handler has not produced its first byte. Claude Code drops a stream that
+	// is idle for 20 seconds, so this stays well under that.
+	pingInterval = 10 * time.Second
+)
+
 // noHandlerMsg is what ccw sees when no gateway is live.
 //
 // Recovery has already tried to build one, so this answers a machine where the
@@ -94,6 +115,7 @@ type Bridge struct {
 	backAddr  string
 	portFile  string
 	recover   *recoverer
+	client    *http.Client
 
 	// search is the search service ccw runs for a client whose model cannot
 	// search on its own. It is the same service every other provider gets, so
@@ -103,7 +125,18 @@ type Bridge struct {
 
 // New returns a Bridge that reads gateway files from the default path.
 func New() *Bridge {
-	return &Bridge{portFile: portFilePath(), recover: newRecoverer()}
+	return &Bridge{portFile: portFilePath(), recover: newRecoverer(), client: newHandlerClient()}
+}
+
+// newHandlerClient returns the client for the handler hop. It is its own
+// client rather than http.DefaultClient so the header deadline applies to this
+// hop only, and it never goes through a proxy: the handler is on loopback.
+// There is no overall timeout, because a long answer streams for minutes.
+func newHandlerClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	tr.ResponseHeaderTimeout = handlerHeaderTimeout
+	return &http.Client{Transport: tr}
 }
 
 // Start binds both addresses and begins serving. Both listeners are bound
@@ -281,39 +314,26 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	out.Header.Set("Anthropic-Version", "vertex-2023-10-16")
 	// Dia's Vertex endpoint takes no Anthropic-Beta header and rejects beta
 	// flags with an HTTP 400.
-	resp, err := http.DefaultClient.Do(out)
-	// A dial failure means the turn that built this gateway is over. Answering
-	// 503 keeps ccw's failover moving: it retries 503 and moves to the next
-	// account, while a 502 is neither retried nor a known-bad upstream.
+	resp, err := b.client.Do(out)
+	// A dial failure means the turn that built this gateway is over, and a
+	// handler that takes the connection but sends no headers in time is a turn
+	// that died without closing it. Answering 503 keeps ccw's failover moving:
+	// it retries 503 and moves to the next account, while a 502 is neither
+	// retried nor a known-bad upstream.
 	if err != nil {
+		var nerr net.Error
+		if errors.As(err, &nerr) && nerr.Timeout() {
+			slog.Warn("diabridge.handler.timeout", "phase", "headers", "model", model,
+				"timeout_ms", handlerHeaderTimeout.Milliseconds())
+		}
 		writeErr(w, http.StatusServiceUnavailable, noHandlerMsg)
 		return
 	}
 	defer resp.Body.Close()
 
 	if isStream {
-		copyHeader(w.Header(), resp.Header)
-		w.WriteHeader(resp.StatusCode)
-		buf := make([]byte, 32*1024)
-		flush := writerFlusher{w}
-		// Tool names come back in Dia's spelling, so the stream is rewritten
-		// line by line; every other byte crosses untouched.
-		src := io.Reader(resp.Body)
-		if len(reverse) > 0 {
-			src = &restoredBody{body: resp.Body, reverse: reverse}
-		}
-		for {
-			n, rerr := src.Read(buf)
-			if n > 0 {
-				if _, werr := w.Write(buf[:n]); werr != nil {
-					return
-				}
-				flush.Flush()
-			}
-			if rerr != nil {
-				return
-			}
-		}
+		relayStream(r.Context(), w, resp, reverse)
+		return
 	}
 
 	// Non-streaming caller: assemble the SSE chunks into a standard Anthropic response.
@@ -325,6 +345,108 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(assembled)
+}
+
+// relayStream hands a streaming caller the handler's reply as it is produced.
+// Tool names come back in Dia's spelling, so the stream is rewritten line by
+// line; every other byte crosses untouched.
+//
+// Headers are already sent once the stream starts, so a failure after that
+// point can only be reported inside the stream: a cut, or a handler that never
+// starts, ends with the Anthropic error event a client reads as a dropped turn.
+func relayStream(ctx context.Context, w http.ResponseWriter, resp *http.Response, reverse map[string]string) {
+	copyHeader(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	flush := writerFlusher{w}
+	src := io.Reader(resp.Body)
+	if len(reverse) > 0 {
+		src = &restoredBody{body: resp.Body, reverse: reverse}
+	}
+	got, ok := awaitFirstChunk(ctx, w, src, resp)
+	if !ok {
+		return
+	}
+	buf := make([]byte, 32*1024)
+	for {
+		if len(got.data) > 0 {
+			if _, werr := w.Write(got.data); werr != nil {
+				return
+			}
+			flush.Flush()
+		}
+		if got.err != nil {
+			if !errors.Is(got.err, io.EOF) && ctx.Err() == nil {
+				slog.Warn("diabridge.stream.cut", "err", got.err.Error())
+				writeStreamError(w, "dia handler closed the stream mid-answer")
+			}
+			return
+		}
+		n, err := src.Read(buf)
+		got = chunkRead{data: buf[:n], err: err}
+	}
+}
+
+// chunkRead is one read of the handler's stream.
+type chunkRead struct {
+	data []byte
+	err  error
+}
+
+// awaitFirstChunk waits for the handler's first byte. Until it comes, the
+// caller of a successful stream is sent a ping every pingInterval, because
+// Claude Code drops a stream that stays silent for 20 seconds while the model
+// may think for longer. It reports false when the wait ended without data: the
+// caller left, or the handler stayed silent past firstByteTimeout, in which
+// case the caller is told with an error event.
+func awaitFirstChunk(ctx context.Context, w http.ResponseWriter, src io.Reader, resp *http.Response) (chunkRead, bool) {
+	got := make(chan chunkRead, 1)
+	go func() {
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := src.Read(buf)
+			if n > 0 || err != nil {
+				got <- chunkRead{data: buf[:n], err: err}
+				return
+			}
+		}
+	}()
+	ticker := time.NewTicker(pingInterval)
+	defer ticker.Stop()
+	deadline := time.NewTimer(firstByteTimeout)
+	defer deadline.Stop()
+	for {
+		select {
+		case first := <-got:
+			return first, true
+		case <-ticker.C:
+			if resp.StatusCode == http.StatusOK {
+				_, _ = io.WriteString(w, "event: ping\ndata: {\"type\":\"ping\"}\n\n")
+				writerFlusher{w}.Flush()
+			}
+		case <-deadline.C:
+			slog.Warn("diabridge.handler.timeout", "phase", "first_byte",
+				"timeout_ms", firstByteTimeout.Milliseconds())
+			// Closing the body unblocks the read still waiting on it.
+			_ = resp.Body.Close()
+			writeStreamError(w, "dia handler sent nothing before the deadline")
+			return chunkRead{}, false
+		case <-ctx.Done():
+			_ = resp.Body.Close()
+			return chunkRead{}, false
+		}
+	}
+}
+
+// writeStreamError ends a stream with the error event Anthropic sends when a
+// turn fails mid-stream. overloaded_error is the type a client retries, which
+// is what a dropped Dia turn calls for.
+func writeStreamError(w http.ResponseWriter, msg string) {
+	data, _ := json.Marshal(map[string]any{
+		"type":  "error",
+		"error": map[string]string{"type": "overloaded_error", "message": msg},
+	})
+	_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", data)
+	writerFlusher{w}.Flush()
 }
 
 // sseBlock is one content block of the reply being assembled.
@@ -408,10 +530,13 @@ func newSSEAssembly() *sseAssembly {
 // them into a non-streaming Anthropic Messages response.
 func assembleSSE(resp *http.Response, reverse map[string]string) ([]byte, int, error) {
 	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(resp.Body)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
 		return raw, resp.StatusCode, nil
 	}
 	scanner := bufio.NewScanner(resp.Body)
+	// One data line can carry a whole tool input or a long text delta, far past
+	// the scanner's 64 KiB default, so a line may grow as large as a request.
+	scanner.Buffer(make([]byte, 64<<10), maxBody)
 	assembly := newSSEAssembly()
 	for scanner.Scan() {
 		line := scanner.Text()

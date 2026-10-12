@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeHandler stands in for Dia's handler process: it refuses a request whose
@@ -958,5 +959,151 @@ func TestAssembleAnErrorStatusWithNoBodyStillCarriesTheStatus(t *testing.T) {
 	}
 	if raw != "" {
 		t.Errorf("body = %q, want it empty as the gateway sent it", raw)
+	}
+}
+
+// withTimings shortens the bridge's handler-hop deadlines for one test and puts
+// the production values back afterwards. It must run before startBridge, which
+// builds the handler client from them.
+func withTimings(t *testing.T, header, firstByte, ping time.Duration) {
+	t.Helper()
+	oldHeader, oldFirst, oldPing := handlerHeaderTimeout, firstByteTimeout, pingInterval
+	handlerHeaderTimeout, firstByteTimeout, pingInterval = header, firstByte, ping
+	t.Cleanup(func() {
+		handlerHeaderTimeout, firstByteTimeout, pingInterval = oldHeader, oldFirst, oldPing
+	})
+}
+
+func TestASilentHandlerAnswersUnavailableInBoundedTime(t *testing.T) {
+	// The handler takes the connection and never answers. The caller must get
+	// the 503 ccw fails over on, quickly, instead of hanging on the turn.
+	withTimings(t, 200*time.Millisecond, time.Minute, time.Minute)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// Cleanups run last-in first-out, so the handler is let go before Close
+	// waits for it.
+	t.Cleanup(func() { close(release) })
+	b := startBridge(t)
+	writeGateway(t, portOf(t, srv.URL), "sk-test")
+
+	for _, body := range []string{`{"model":"claude-opus-4-8"}`, `{"model":"claude-opus-4-8","stream":true}`} {
+		start := time.Now()
+		resp, raw := postBack(t, b, body)
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Errorf("%s: answered after %v, want the header deadline to cut it", body, elapsed)
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("%s: status = %d, want 503", body, resp.StatusCode)
+		}
+		if !strings.Contains(raw, noHandlerMsg) {
+			t.Errorf("%s: body = %s, want %q", body, raw, noHandlerMsg)
+		}
+	}
+}
+
+func TestACutStreamEndsWithAnAnthropicErrorEvent(t *testing.T) {
+	// The handler dies mid-answer. A streaming caller must be told, in the
+	// shape Anthropic uses, rather than receive a stream that just stops.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\"}\n\n")
+		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"par\"}}\n\n")
+		w.(http.Flusher).Flush()
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	t.Cleanup(srv.Close)
+	b := startBridge(t)
+	writeGateway(t, portOf(t, srv.URL), "sk-test")
+
+	resp, raw := postBack(t, b, `{"model":"claude-opus-4-8","stream":true}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body %s", resp.StatusCode, raw)
+	}
+	if !strings.Contains(raw, "par") {
+		t.Errorf("body = %s, want the events sent before the cut", raw)
+	}
+	i := strings.LastIndex(raw, "event: error\n")
+	if i < 0 {
+		t.Fatalf("body = %s, want it to end with an error event", raw)
+	}
+	rest := strings.TrimSpace(raw[i+len("event: error\n"):])
+	if !strings.HasPrefix(rest, "data: ") {
+		t.Fatalf("error event has no data line: %q", rest)
+	}
+	var ev struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(rest, "data: ")), &ev); err != nil {
+		t.Fatalf("decode error event %q: %v", rest, err)
+	}
+	if ev.Type != "error" || ev.Error.Type != "overloaded_error" || ev.Error.Message == "" {
+		t.Errorf("error event = %+v, want type error, overloaded_error and a message", ev)
+	}
+}
+
+func TestAQuietHandlerIsKeptAliveWithPings(t *testing.T) {
+	// The handler answers headers and then thinks for longer than the ping
+	// interval. The caller must see pings while it waits, and none once the
+	// real events are flowing.
+	withTimings(t, time.Minute, time.Minute, 40*time.Millisecond)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl := w.(http.Flusher)
+		fl.Flush()
+		time.Sleep(300 * time.Millisecond)
+		fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\"}\n\n")
+		fl.Flush()
+		time.Sleep(300 * time.Millisecond)
+		fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		fl.Flush()
+	}))
+	t.Cleanup(srv.Close)
+	b := startBridge(t)
+	writeGateway(t, portOf(t, srv.URL), "sk-test")
+
+	resp, raw := postBack(t, b, `{"model":"claude-opus-4-8","stream":true}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body %s", resp.StatusCode, raw)
+	}
+	first := strings.Index(raw, "event: message_start")
+	if first < 0 {
+		t.Fatalf("body = %s, want the real events", raw)
+	}
+	if !strings.Contains(raw[:first], "event: ping\ndata: {\"type\":\"ping\"}\n\n") {
+		t.Errorf("before the first event = %q, want a ping", raw[:first])
+	}
+	if strings.Contains(raw[first:], "event: ping") {
+		t.Errorf("after the first event = %q, want no more pings", raw[first:])
+	}
+}
+
+func TestAssembleALineLongerThanTheScannerDefault(t *testing.T) {
+	// One delta can be far longer than bufio.Scanner's 64 KiB default, such as
+	// a large tool input; it must assemble, not fail as a parse error.
+	long := strings.Repeat("x", 100<<10)
+	got := assemble(t,
+		`data: {"type":"message_start","message":{"id":"msg_l","model":"claude-opus-4-8","role":"assistant"}}`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"`+long+`"}}`,
+	)
+	if len(got.Content) != 1 || got.Content[0].Text != long {
+		t.Errorf("content = %d blocks, want one block holding the 100 KiB text", len(got.Content))
 	}
 }
