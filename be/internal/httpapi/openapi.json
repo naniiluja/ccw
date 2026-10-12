@@ -91,6 +91,26 @@
         }
       }
     },
+    "/api/fallback": {
+      "get": {
+        "summary": "Read the fallback chains",
+        "description": "Any token, API key or session may read it. The object maps a model to the models tried, in order, when every account of it fails with a transient status.",
+        "responses": {
+          "200": { "description": "The chains", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FallbackConfig" } } } },
+          "401": { "description": "No or a wrong credential", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlainError" } } } }
+        }
+      },
+      "post": {
+        "summary": "Replace the fallback chains",
+        "description": "Admin only: a session or the master token; a dashboard API key gets 403. A chain moves on only after 409, 429, 500, 502 or 503; 400, 401, 403 and 404 are relayed. A model is tried once per request and a target's own chain is not followed. The reply names the model that answered.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FallbackConfig" } } } },
+        "responses": {
+          "200": { "description": "The stored chains (an empty chain is dropped)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FallbackConfig" } } } },
+          "400": { "description": "A target that is not \"<provider>/<model>\" of a known provider, a repeated target, a model that falls back to itself, more than 5 targets, or a body over 64 KiB", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlainError" } } } },
+          "403": { "description": "A dashboard API key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlainError" } } } }
+        }
+      }
+    },
     "/api/routing": {
       "get": {
         "summary": "Read which model each request class goes to",
@@ -229,6 +249,11 @@
           "image": { "type": "string", "description": "For a request with an image block" },
           "longContextThreshold": { "type": "integer", "minimum": 1, "default": 60000 }
         }
+      },
+      "FallbackConfig": {
+        "type": "object",
+        "description": "A model, as the request names it, mapped to up to 5 \"<provider>/<model>\" tried in order after it fails",
+        "additionalProperties": { "type": "array", "maxItems": 5, "items": { "type": "string" } }
       },
       "PlainError": {
         "type": "object",

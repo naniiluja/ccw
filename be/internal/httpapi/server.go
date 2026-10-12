@@ -265,6 +265,8 @@ func (a *api) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/providers/{id}/rotation", a.requireAdmin(a.setRotation))
 	mux.HandleFunc("GET /api/routing", a.requireToken(a.getRouting))
 	mux.HandleFunc("POST /api/routing", a.requireAdmin(a.setRouting))
+	mux.HandleFunc("GET /api/fallback", a.requireToken(a.getFallback))
+	mux.HandleFunc("POST /api/fallback", a.requireAdmin(a.setFallback))
 	mux.HandleFunc("GET /providers/{id}/model-policy", a.requireSession(a.getModelPolicy))
 	mux.HandleFunc("POST /providers/{id}/model-policy", a.requireSession(a.setModelPolicy))
 	mux.HandleFunc("GET /api/providers/{id}/model-policy", a.requireToken(a.getModelPolicy))
