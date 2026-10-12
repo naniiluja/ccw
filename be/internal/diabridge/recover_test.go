@@ -41,7 +41,7 @@ func TestWaitForTypesAndWaitsForTheNewGateway(t *testing.T) {
 	// A live listener stands in for the gateway Dia is about to build.
 	srv := newFakeHandler(t)
 	var typed atomic.Int32
-	r := &recoverer{deliver: func() {
+	r := &recoverer{deliver: func(context.Context) {
 		typed.Add(1)
 		// The keystroke lands, Dia builds a gateway, and the handler writes it.
 		writeGateway(t, portOf(t, srv.front), "sk-test")
@@ -59,7 +59,7 @@ func TestWaitForTypesAndWaitsForTheNewGateway(t *testing.T) {
 func TestConcurrentCallersShareOneTypingAttempt(t *testing.T) {
 	srv := newFakeHandler(t)
 	var typed atomic.Int32
-	r := &recoverer{deliver: func() {
+	r := &recoverer{deliver: func(context.Context) {
 		typed.Add(1)
 		writeGateway(t, portOf(t, srv.front), "sk-test")
 	}}
@@ -84,7 +84,7 @@ func TestConcurrentCallersShareOneTypingAttempt(t *testing.T) {
 // A caller that goes away must not keep the bridge typing into Dia.
 func TestWaitForStopsWhenTheCallerGivesUp(t *testing.T) {
 	var typed atomic.Int32
-	r := &recoverer{deliver: func() { typed.Add(1) }}
+	r := &recoverer{deliver: func(context.Context) { typed.Add(1) }}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -103,7 +103,7 @@ func TestTheBackFaceRecoversInsteadOfRefusingTheCaller(t *testing.T) {
 	f := newFakeHandler(t)
 	b := startBridge(t)
 	// No gateway on file yet: this is the state a dead turn leaves behind.
-	b.recover = &recoverer{deliver: func() {
+	b.recover = &recoverer{deliver: func(context.Context) {
 		writeGateway(t, portOf(t, f.front), "sk-test")
 	}}
 
@@ -122,7 +122,7 @@ func TestTheFrontFaceStartsRecoveryWhenDiaHasNoGateway(t *testing.T) {
 	// so recovery starts from here and not only from a caller's own request.
 	b := startBridge(t)
 	var typed atomic.Int32
-	b.recover = &recoverer{deliver: func() {
+	b.recover = &recoverer{deliver: func(context.Context) {
 		typed.Add(1)
 		// Port 1 never accepts, so the wait ends without a usable gateway.
 		writeGateway(t, 1, "sk-test")
@@ -166,4 +166,96 @@ func TestTheRecoveryKeystrokesRunBridgeSpaceDownEnter(t *testing.T) {
 		}
 		at += i + 1
 	}
+}
+
+// Cancelling the context stops the command itself, not just the wait for it.
+func TestCancellingTheContextStopsTheRunningCommand(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runCommand(ctx, "sleep", "30") }()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a killed command must report an error")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("command kept running after its context was cancelled")
+	}
+}
+
+// Closing the bridge ends the recovery the front face started.
+func TestClosingTheBridgeCancelsBackgroundRecovery(t *testing.T) {
+	b := startBridge(t)
+	started := make(chan struct{}, 4)
+	stopped := make(chan struct{}, 4)
+	b.recover = &recoverer{deliver: func(ctx context.Context) {
+		started <- struct{}{}
+		<-ctx.Done()
+		stopped <- struct{}{}
+	}}
+	recoveryPath(t)
+	b.portFile = portFilePath()
+	go postFront(b)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("recovery never started")
+	}
+	_ = b.Close()
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close did not cancel the background recovery")
+	}
+}
+
+// A burst of front-face requests runs one recovery at a time.
+func TestFrontFaceBurstStartsOneRecoveryAtATime(t *testing.T) {
+	b := startBridge(t)
+	var started atomic.Int32
+	release := make(chan struct{})
+	b.recover = &recoverer{deliver: func(ctx context.Context) {
+		started.Add(1)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}}
+	recoveryPath(t)
+	b.portFile = portFilePath()
+	for i := 0; i < 10; i++ {
+		postFront(b)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := started.Load(); n != 1 {
+		t.Errorf("recoveries started = %d, want 1", n)
+	}
+	close(release)
+}
+
+// A caller that gives up is released even while a typing attempt still runs.
+func TestWaitForReturnsWhileTypingStillRuns(t *testing.T) {
+	r := &recoverer{deliver: func(ctx context.Context) { <-ctx.Done() }}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool, 1)
+	go func() { done <- r.waitFor(ctx, recoveryPath(t)) }()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Error("waitFor reported a gateway after cancellation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waitFor did not return after its context was cancelled")
+	}
+}
+
+func postFront(b *Bridge) {
+	req := httptest.NewRequest(http.MethodPost,
+		"/v1/projects/p/locations/l/publishers/anthropic/models/claude-opus-5-5:streamRawPredict",
+		strings.NewReader(`{"model":"claude-opus-5-5"}`))
+	b.front.Handler.ServeHTTP(httptest.NewRecorder(), req)
 }
