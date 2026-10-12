@@ -7,6 +7,7 @@ import (
 
 	"github.com/naniiluja/ccw/internal/store"
 	"github.com/naniiluja/ccw/internal/translate"
+	"github.com/naniiluja/ccw/internal/upstream"
 )
 
 // The failover loop: try every account in order, relay the first answer that is not a
@@ -71,12 +72,12 @@ func (a *api) failover(w http.ResponseWriter, r *http.Request, body []byte, targ
 			continue
 		}
 		// Fail over on a busy status only while another account remains.
-		if retryableStatus(resp.StatusCode) {
+		if upstream.RetryableStatus(resp.StatusCode) {
 			a.logFor(fc.r.Context()).Warn("proxy.upstream.busy", "connection", acc.conn.ID,
 				"provider", acc.conn.Provider, "status", resp.StatusCode, "model", at.model)
 		}
 		a.shortenForRateLimit(fc, acc, at, resp, attempts, i, &shortens)
-		if retryableStatus(resp.StatusCode) && i < len(attempts)-1 {
+		if upstream.RetryableStatus(resp.StatusCode) && i < len(attempts)-1 {
 			resp.Body.Close()
 			continue
 		}

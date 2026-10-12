@@ -24,6 +24,7 @@ Viết bảng test cho hàm chung (đỏ vì hàm chưa tồn tại), kèm test 
 ## Files to touch
 - be/internal/upstream/client.go
 - be/internal/httpapi/v1.go
+- be/internal/httpapi/failover.go
 - be/internal/upstream/client_test.go
 - be/internal/httpapi/failover_test.go
 
@@ -34,5 +35,11 @@ Viết bảng test cho hàm chung (đỏ vì hàm chưa tồn tại), kèm test 
 4. `/ccf:check` rồi `/ccf:updatespec`
 
 ## Notes / best-practice sources
-- Báo cáo slice 2: `upstream/client.go:45` chỉ gồm 429, 500, 503; `v1.go:878` thêm 409. Chưa rõ 502 và 529 nằm ở đâu; test bảng sẽ cho biết trước khi quyết.
+- Đã đo (agent wave 1 đọc được rồi mất worktree, số đo có giá trị):
+  - `retryable(status int)` ở `be/internal/upstream/client.go:45` trả true cho 429, 500, 503. Một chỗ gọi: `do` (`client.go:106`), hàm này phục vụ `getModels` (`v1.go:640`, 2 lần thử), `send` (`v1.go:851`, 1 lần thử), `quota.go:523` và ba chỗ trong `providers.go` (2 lần thử).
+  - `retryableStatus(code int)` ở `be/internal/httpapi/v1.go:878` trả true cho 429, 500, 503, 409. Hai chỗ gọi: `be/internal/httpapi/failover.go:74` và `:79`, trong vòng failover theo tài khoản.
+  - 502 và 529 không nằm trong quyết định retry nào. 529 chỉ xuất hiện ở `be/internal/translate/response.go:74` (đổi thành `overloaded_error` cho caller), không quay lại chính sách retry.
+  - Hành vi 409 đã được test khoá: `failover_test.go:64` ("conflict first moves on", 2 tài khoản, tài khoản đầu trả 409) khẳng định lời gọi chuyển sang tài khoản thứ hai. Bỏ 409 khỏi phía httpapi làm đỏ test này; đưa 409 vào phía `upstream` nghĩa là `upstream.Do` bắt đầu retry 409 mà vòng failover cố ý không chuyển.
+  - `be/internal/httpapi/v1.go` dài 916 dòng tại base `a6d4b80`.
+- Báo cáo slice 2: `upstream/client.go:45` chỉ gồm 429, 500, 503; `v1.go:878` thêm 409.
 - Đây là refactor tách khỏi 054 (feature cooldown).
