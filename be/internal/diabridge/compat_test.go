@@ -623,3 +623,69 @@ func TestADiaModelWithoutTheOneMillionMarkIsStillServed(t *testing.T) {
 		t.Errorf("upstream model = %q, want the bare id", got)
 	}
 }
+
+const billingBlock = "x-anthropic-billing-header: cc_version=2.1.0; cc_entrypoint=cli; cch=0abc"
+
+// Dia's Vertex gateway does not strip the attribution block the way
+// api.anthropic.com does, and its cch can change per request, so the back face
+// drops it and keeps the rest of the system array as it came.
+func TestTheBackFaceDropsOnlyTheAttributionBlock(t *testing.T) {
+	var body map[string]any
+	in := `{"system":[{"type":"text","text":"` + billingBlock + `"},{"type":"text","text":"base","cache_control":{"type":"ephemeral"}},{"type":"text","text":"more"}],"messages":[]}`
+	if err := json.Unmarshal([]byte(in), &body); err != nil {
+		t.Fatal(err)
+	}
+	applyCompat(body)
+	sys, _ := body["system"].([]any)
+	if len(sys) != 2 || sys[0].(map[string]any)["text"] != "base" || sys[1].(map[string]any)["text"] != "more" {
+		t.Fatalf("system = %v, want base and more as an array", body["system"])
+	}
+	if _, ok := sys[0].(map[string]any)["cache_control"]; !ok {
+		t.Error("cache_control of a kept block was lost")
+	}
+
+	// A system holding only the attribution block leaves no system at all, and
+	// a string system is untouched.
+	body = map[string]any{"system": []any{map[string]any{"type": "text", "text": billingBlock}}}
+	applyCompat(body)
+	if _, ok := body["system"]; ok {
+		t.Errorf("system = %v, want it removed when nothing else is in it", body["system"])
+	}
+	body = map[string]any{"system": "plain"}
+	applyCompat(body)
+	if body["system"] != "plain" {
+		t.Errorf("system = %v, want a string system untouched", body["system"])
+	}
+}
+
+// The same request must always give the same bytes, and a request that only
+// appends to messages must give the earlier request's output as its prefix.
+func TestTheRewriteIsDeterministicAndKeepsAnExtendedPrefix(t *testing.T) {
+	a := `{"model":"m","thinking":{"type":"enabled","budget_tokens":5000},"tools":[{"name":"shell","input_schema":{}},{"name":"read","input_schema":{}}],` +
+		`"system":[{"type":"text","text":"` + billingBlock + `"},{"type":"text","text":"base"}],"messages":[{"role":"user","content":"hi"}]}`
+	b := strings.Replace(a, `"messages":[{"role":"user","content":"hi"}]`, `"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"yo"}]`, 1)
+	run := func(src string) map[string]any {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(src), &m); err != nil {
+			t.Fatal(err)
+		}
+		applyCompat(m)
+		return m
+	}
+	x, y := run(a), run(a)
+	jx, _ := json.Marshal(x)
+	jy, _ := json.Marshal(y)
+	if string(jx) != string(jy) {
+		t.Errorf("two runs differ:\n%s\n%s", jx, jy)
+	}
+	z := run(b)
+	for _, k := range []string{"tools", "system", "thinking", "output_config"} {
+		if !reflect.DeepEqual(x[k], z[k]) {
+			t.Errorf("%s differs between a request and its extension: %v vs %v", k, x[k], z[k])
+		}
+	}
+	mx, mz := x["messages"].([]any), z["messages"].([]any)
+	if len(mz) != len(mx)+1 || !reflect.DeepEqual(mx, mz[:len(mx)]) {
+		t.Errorf("messages = %v then %v, want the first as a prefix of the second", mx, mz)
+	}
+}

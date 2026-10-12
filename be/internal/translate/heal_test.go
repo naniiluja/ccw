@@ -1,6 +1,8 @@
 package translate
 
 import (
+	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +34,6 @@ func TestSystemTurnsReachTheSystemPrompt(t *testing.T) {
 	// Claude Code puts the output style in a system turn; the Messages shape has
 	// no such role, so dropping it lost the style on every Anthropic provider.
 	out, changed := heal(t, `{"model":"m","system":[{"type":"text","text":"base"}],"messages":[
-	 {"role":"user","content":"context"},
 	 {"role":"system","content":"style one"},
 	 {"role":"developer","content":[{"type":"text","text":"style two"}]},
 	 {"role":"user","content":"hi"}]}`)
@@ -44,10 +45,120 @@ func TestSystemTurnsReachTheSystemPrompt(t *testing.T) {
 		texts = append(texts, s.(map[string]any)["text"].(string))
 	}
 	if strings.Join(texts, "|") != "base|style one|style two" {
-		t.Errorf("system = %v, want base then both turns in order", texts)
+		t.Errorf("system = %v, want base then both leading turns in order", texts)
 	}
 	if msgs := out["messages"].([]any); len(msgs) != 1 || msgs[0].(map[string]any)["role"] != "user" {
-		t.Errorf("messages = %v, want the two user turns merged into one", msgs)
+		t.Errorf("messages = %v, want the one user turn", msgs)
+	}
+}
+
+func messageTexts(out map[string]any) [][]string {
+	var res [][]string
+	for _, m := range list(out["messages"]) {
+		var row []string
+		for _, b := range anthropicBlocks(asObj(m)["content"]) {
+			bb := asObj(b)
+			if str(bb["type"]) == "text" {
+				row = append(row, str(bb["text"]))
+			} else {
+				row = append(row, "<"+str(bb["type"])+">")
+			}
+		}
+		res = append(res, row)
+	}
+	return res
+}
+
+func rem(s string) string { return "<system-reminder>\n" + s + "\n</system-reminder>" }
+
+// The position matrix for a system turn after the first message: the system
+// prompt stays untouched and the turn lands as its own block.
+func TestAMidConversationSystemTurnBecomesATrailingBlockOfTheUserTurnBefore(t *testing.T) {
+	tests := []struct {
+		name, msgs string
+		want       [][]string
+	}{
+		{"in the middle after a user turn",
+			`[{"role":"user","content":[{"type":"text","text":"a"}]},{"role":"system","content":"S"},{"role":"assistant","content":"r"},{"role":"user","content":"b"}]`,
+			[][]string{{"a", rem("S")}, {"r"}, {"b"}}},
+		{"at the end",
+			`[{"role":"user","content":"a"},{"role":"assistant","content":"r"},{"role":"user","content":"b"},{"role":"developer","content":"S"}]`,
+			[][]string{{"a"}, {"r"}, {"b", rem("S")}}},
+		{"two in a row stay two blocks",
+			`[{"role":"user","content":"a"},{"role":"system","content":"S1"},{"role":"system","content":[{"type":"text","text":"S2","cache_control":{"type":"ephemeral"}}]}]`,
+			[][]string{{"a", rem("S1"), rem("S2")}}},
+		{"right after a tool_result user turn",
+			`[{"role":"user","content":"a"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"x","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},{"role":"system","content":"S"}]`,
+			[][]string{{"a"}, {"<tool_use>"}, {"<tool_result>", rem("S")}}},
+		{"after an assistant turn it opens a user turn",
+			`[{"role":"user","content":"a"},{"role":"assistant","content":"r"},{"role":"system","content":"S"}]`,
+			[][]string{{"a"}, {"r"}, {rem("S")}}},
+		{"an empty one is dropped",
+			`[{"role":"user","content":"a"},{"role":"system","content":""},{"role":"assistant","content":"r"}]`,
+			[][]string{{"a"}, {"r"}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed := heal(t, `{"model":"m","system":[{"type":"text","text":"base"}],"messages":`+tc.msgs+`}`)
+			if !changed {
+				t.Fatal("system turn left alone")
+			}
+			if got := messageTexts(out); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("messages = %q, want %q", got, tc.want)
+			}
+			if s := list(out["system"]); len(s) != 1 || str(asObj(s[0])["text"]) != "base" {
+				t.Errorf("system = %v, want it untouched", out["system"])
+			}
+			for _, m := range list(out["messages"]) {
+				for _, b := range list(asObj(m)["content"]) {
+					if _, ok := asObj(b)["cache_control"]; ok {
+						t.Errorf("a converted block kept cache_control: %v", b)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Request N+1 adds one system turn mid-conversation. Everything heal made of
+// request N, up to the insertion point, must be a byte-exact prefix.
+func TestAMidConversationSystemTurnKeepsThePriorPrefixByteForByte(t *testing.T) {
+	head := `{"role":"system","content":"lead"},{"role":"user","content":[{"type":"text","text":"a"}]},` +
+		`{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"x","input":{}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}`
+	pre := `{"model":"m","tools":[{"name":"x"}],"system":[{"type":"text","text":"base"}],"messages":[`
+	n, _ := HealAnthropic([]byte(pre + head + `]}`))
+	n1, _ := HealAnthropic([]byte(pre + head + `,{"role":"system","content":"late"}]}`))
+	var a, b map[string]json.RawMessage
+	if json.Unmarshal(n, &a) != nil || json.Unmarshal(n1, &b) != nil {
+		t.Fatal("bad json")
+	}
+	for _, k := range []string{"tools", "system"} {
+		if string(a[k]) != string(b[k]) {
+			t.Errorf("%s changed:\n%s\n%s", k, a[k], b[k])
+		}
+	}
+	var ma, mb []json.RawMessage
+	_ = json.Unmarshal(a["messages"], &ma)
+	_ = json.Unmarshal(b["messages"], &mb)
+	if len(ma) != len(mb) {
+		t.Fatalf("turn count %d vs %d", len(ma), len(mb))
+	}
+	for i := 0; i < len(ma)-1; i++ {
+		if string(ma[i]) != string(mb[i]) {
+			t.Errorf("turn %d changed", i)
+		}
+	}
+	var la, lb struct{ Content []json.RawMessage }
+	_ = json.Unmarshal(ma[len(ma)-1], &la)
+	_ = json.Unmarshal(mb[len(mb)-1], &lb)
+	if len(lb.Content) != len(la.Content)+1 {
+		t.Fatalf("last turn blocks %d vs %d, want one more", len(la.Content), len(lb.Content))
+	}
+	for i := range la.Content {
+		if string(la.Content[i]) != string(lb.Content[i]) {
+			t.Errorf("block %d of the last turn changed", i)
+		}
 	}
 }
 
