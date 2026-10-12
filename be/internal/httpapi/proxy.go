@@ -679,6 +679,11 @@ func collectChunks(via string, chunks io.Reader, rename ...map[string]string) []
 // the account is skipped. A failed first send is logged and releases the Zen
 // session; a failed resend is not, as the first answer already settled both.
 func (a *api) sendWithRecovery(fc *failoverCall, acc accountTry, call *upstreamCall) (*http.Response, error) {
+	// An account parked for failing is reached only when every account is, and
+	// is answered without a call: the caller learns how long to wait.
+	if resp, ok := a.overloadAnswer(acc.conn.ID, refusalModel(fc, acc)); ok {
+		return resp, nil
+	}
 	resp, err := a.sendLogged(fc.r, acc.p, acc.conn, call.path, acc.secret, call.send, acc.model)
 	if err != nil {
 		a.logFor(fc.r.Context()).Warn("proxy.account.fail", "connection", acc.conn.ID, "err", err)
@@ -697,9 +702,11 @@ func (a *api) sendWithRecovery(fc *failoverCall, acc accountTry, call *upstreamC
 
 // noteRefusal records what a refusal taught the next request, once every retry that
 // one account can do has run out: a 429 parks the account until the moment the
-// provider named, and a 401 clears that park, because a refused credential is not a
-// spent quota and a refreshed one must be tried again.
+// provider named, a 401 clears that park, because a refused credential is not a
+// spent quota and a refreshed one must be tried again, and every answer counts
+// toward the overload park (noteOverload).
 func (a *api) noteRefusal(fc *failoverCall, acc accountTry, resp *http.Response) {
+	a.noteOverload(acc.conn, refusalModel(fc, acc), resp)
 	if resp.StatusCode == http.StatusUnauthorized {
 		// A refused credential is not a spent quota, so every park this account
 		// holds must go: a 401 says the account itself cannot answer, which is a
@@ -710,11 +717,17 @@ func (a *api) noteRefusal(fc *failoverCall, acc accountTry, resp *http.Response)
 	if resp.StatusCode != http.StatusTooManyRequests {
 		return
 	}
-	model := acc.model
-	if model == "" {
-		model, _ = bodyModel(fc.body)
+	a.parkAccount(acc.conn, refusalModel(fc, acc), resp)
+}
+
+// refusalModel is the model a park is kept under: the one the account was asked
+// for, else the one the caller's body names.
+func refusalModel(fc *failoverCall, acc accountTry) string {
+	if acc.model != "" {
+		return acc.model
 	}
-	a.parkAccount(acc.conn, model, resp)
+	model, _ := bodyModel(fc.body)
+	return model
 }
 
 // retryResponsesOnly handles Copilot answering some models only on /responses,
