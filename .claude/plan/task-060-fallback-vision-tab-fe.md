@@ -1,0 +1,40 @@
+# Task 060: Tab fallback và vision trên dashboard
+
+- **Vertical slice:** fe (api hook + trang con + test)
+- **Depends on:** 057, 059
+- **Spec refs:** `frontend.md`
+- **MCP to use:** shadcn
+- **Gate (must be GREEN before the next slice):** `pnpm -C fe lint && pnpm -C fe typecheck && pnpm -C fe test && pnpm -C fe build` xanh
+- **Touches UI:** yes
+- **Runtime evidence:**
+- **discipline:** off
+
+## Goal (one sentence)
+Admin sửa chuỗi fallback theo model và cấu hình vision fusion ngay trên dashboard.
+
+## Acceptance criteria (verifiable)
+- [ ] `fe/src/api/routing.ts` thêm hook cho `/api/fallback` và `/api/vision`.
+- [ ] Tab fallback: danh sách model nguồn, mỗi model có chuỗi đích sắp thứ tự được (thêm, xóa, đổi chỗ), chặn vòng lặp ngay ở form bằng zod.
+- [ ] Tab vision: chọn model mô tả và bật cho các model đích; hiển thị giới hạn ảnh.
+- [ ] Chuỗi tiếng Việt ở `strings.ts`, lỗi hiển thị bằng thông báo tiếng Việt, test MSW cho từng tab.
+
+## Test first (write before implementing)
+Hai tệp test MSW cho tab fallback và tab vision; đỏ trước khi có component.
+
+## Files to touch
+- fe/src/api/routing.ts
+- fe/src/pages/providers/fallback-tab.tsx (mới)
+- fe/src/pages/providers/vision-tab.tsx (mới)
+- fe/src/pages/providers/strings.ts
+- fe/src/pages/providers/index.tsx
+- fe/src/pages/providers/fallback-tab.test.tsx (mới)
+- fe/src/pages/providers/vision-tab.test.tsx (mới)
+
+## Steps (thin end-to-end slice)
+1. Viết test, xác nhận đỏ
+2. Cài
+3. Gate xanh; kiểm trình duyệt thật rồi ghi `Runtime evidence`; `in-review`
+4. `/ccf:check` rồi `/ccf:updatespec`
+
+## Notes / best-practice sources
+- Test FE `keys.test.tsx` và `drift.test.tsx` đôi khi đỏ chập chờn: chạy lại một lần trước khi kết luận.
