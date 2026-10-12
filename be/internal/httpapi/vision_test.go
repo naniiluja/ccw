@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -191,7 +192,7 @@ func TestVisionRoutesNeedAdminToWrite(t *testing.T) {
 	if rec := sendAs(h, "POST", "/api/vision", visionCfg, k.Key); rec.Code != http.StatusForbidden {
 		t.Errorf("POST with a dashboard key: code=%d, want 403", rec.Code)
 	}
-	if a.vision().Model != "" {
+	if a.vision(context.Background()).Model != "" {
 		t.Error("a dashboard key set the vision config")
 	}
 	if rec := sendAs(h, "GET", "/api/vision", "", k.Key); rec.Code != 200 {

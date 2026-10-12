@@ -964,22 +964,17 @@ func TestAssembleAnErrorStatusWithNoBodyStillCarriesTheStatus(t *testing.T) {
 	}
 }
 
-// withTimings shortens the bridge's handler-hop deadlines for one test and puts
-// the production values back afterwards. It must run before startBridge, which
-// builds the handler client from them.
-func withTimings(t *testing.T, header, firstByte, ping time.Duration) {
-	t.Helper()
-	oldHeader, oldFirst, oldPing := handlerHeaderTimeout, firstByteTimeout, pingInterval
-	handlerHeaderTimeout, firstByteTimeout, pingInterval = header, firstByte, ping
-	t.Cleanup(func() {
-		handlerHeaderTimeout, firstByteTimeout, pingInterval = oldHeader, oldFirst, oldPing
-	})
+// withTimings shortens the handler-hop deadlines of one bridge. It must run
+// before the bridge serves a request, because the header deadline lives in the
+// handler client, which is rebuilt here.
+func withTimings(b *Bridge, header, firstByte, ping time.Duration) {
+	b.timing = timings{header, firstByte, ping}
+	b.client = newHandlerClient(header)
 }
 
 func TestASilentHandlerAnswersUnavailableInBoundedTime(t *testing.T) {
 	// The handler takes the connection and never answers. The caller must get
 	// the 503 ccw fails over on, quickly, instead of hanging on the turn.
-	withTimings(t, 200*time.Millisecond, time.Minute, time.Minute)
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -992,6 +987,7 @@ func TestASilentHandlerAnswersUnavailableInBoundedTime(t *testing.T) {
 	// waits for it.
 	t.Cleanup(func() { close(release) })
 	b := startBridge(t)
+	withTimings(b, 200*time.Millisecond, time.Minute, time.Minute)
 	writeGateway(t, portOf(t, srv.URL), "sk-test")
 
 	for _, body := range []string{`{"model":"claude-opus-4-8"}`, `{"model":"claude-opus-4-8","stream":true}`} {
@@ -1063,7 +1059,6 @@ func TestAQuietHandlerIsKeptAliveWithPings(t *testing.T) {
 	// The handler answers headers and then thinks for longer than the ping
 	// interval. The caller must see pings while it waits, and none once the
 	// real events are flowing.
-	withTimings(t, time.Minute, time.Minute, 40*time.Millisecond)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -1078,6 +1073,7 @@ func TestAQuietHandlerIsKeptAliveWithPings(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	b := startBridge(t)
+	withTimings(b, time.Minute, time.Minute, 40*time.Millisecond)
 	writeGateway(t, portOf(t, srv.URL), "sk-test")
 
 	resp, raw := postBack(t, b, `{"model":"claude-opus-4-8","stream":true}`)

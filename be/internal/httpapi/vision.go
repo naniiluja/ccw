@@ -52,11 +52,11 @@ type visionConfig struct {
 }
 
 // vision reads the stored config; a missing or broken one fuses nothing.
-func (a *api) vision() visionConfig {
+func (a *api) vision(ctx context.Context) visionConfig {
 	c := visionConfig{NoVision: []string{}}
 	if v, _ := a.store.GetSetting(visionKey); v != "" {
 		if err := json.Unmarshal([]byte(v), &c); err != nil {
-			a.logger().Warn("proxy.vision.config.bad", "err", err)
+			a.logFor(ctx).Warn("proxy.vision.config.bad", "err", err)
 			return visionConfig{NoVision: []string{}}
 		}
 	}
@@ -68,7 +68,7 @@ func (a *api) vision() visionConfig {
 
 // getVision serves the vision config.
 func (a *api) getVision(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, a.vision())
+	writeJSON(w, a.vision(r.Context()))
 }
 
 // setVision replaces the vision config. The describing model is empty or a
@@ -134,7 +134,7 @@ func (a *api) fuseVision(r *http.Request, req *v1Request, targets []store.Connec
 	if r.Context().Value(visionSkipKey{}) != nil {
 		return
 	}
-	cfg := a.vision()
+	cfg := a.vision(r.Context())
 	if cfg.Model == "" || !cfg.cannotSee(req.model, targets) {
 		return
 	}

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -69,11 +70,11 @@ func (c routingConfig) target(class string) string {
 }
 
 // routing reads the stored config; a missing or broken one maps nothing.
-func (a *api) routing() routingConfig {
+func (a *api) routing(ctx context.Context) routingConfig {
 	var c routingConfig
 	if v, _ := a.store.GetSetting(routingKey); v != "" {
 		if err := json.Unmarshal([]byte(v), &c); err != nil {
-			a.logger().Warn("proxy.route.config.bad", "err", err)
+			a.logFor(ctx).Warn("proxy.route.config.bad", "err", err)
 			c = routingConfig{}
 		}
 	}
@@ -152,7 +153,7 @@ func (a *api) routeByClass(r *http.Request, req *v1Request) {
 	if prov, _ := a.splitModel(req.model); prov != "" {
 		return
 	}
-	cfg := a.routing()
+	cfg := a.routing(r.Context())
 	class := classify(r.Header, req.body, cfg.LongContextThreshold)
 	to := cfg.target(class)
 	if to == "" {
@@ -169,7 +170,7 @@ func (a *api) routeByClass(r *http.Request, req *v1Request) {
 
 // getRouting serves the routing config, with the threshold in effect.
 func (a *api) getRouting(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, a.routing())
+	writeJSON(w, a.routing(r.Context()))
 }
 
 // setRouting replaces the routing config. Each class is empty or a
