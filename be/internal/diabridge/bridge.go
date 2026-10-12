@@ -51,8 +51,8 @@ const defaultPortFile = "/tmp/dia-handler.json"
 // file.
 const portFileEnv = "DIA_HANDLER_PORT_FILE"
 
-// endpointPath is the shape Dia's handler expects: Bedrock/Vertex raw prediction
-// requires streaming.
+// endpointPath is the shape Dia's handler expects. Dia reaches its model
+// through Vertex, whose raw prediction endpoint requires streaming.
 const endpointPath = "v1/projects/p/locations/l/publishers/anthropic/models/%s:streamRawPredict"
 
 // maxBody bounds the request the back face reads, matching the ceiling ccw
@@ -256,7 +256,7 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	reverse := reverseMapping(renamed)
 
 	isStream, _ := parsed["stream"].(bool)
-	// Dia's Bedrock upstream only serves streamRawPredict; non-streaming callers
+	// Dia's Vertex gateway only serves streamRawPredict; non-streaming callers
 	// are served by assembling the SSE chunks back into standard Messages JSON.
 	parsed["stream"] = true
 
@@ -279,8 +279,8 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	out.Header.Set("Content-Type", "application/json")
 	out.Header.Set("Authorization", bearer(g.Token))
 	out.Header.Set("Anthropic-Version", "vertex-2023-10-16")
-	// Dia's Bedrock endpoint does not take Anthropic-Beta headers and rejects
-	// beta flags with an HTTP 400.
+	// Dia's Vertex endpoint takes no Anthropic-Beta header and rejects beta
+	// flags with an HTTP 400.
 	resp, err := http.DefaultClient.Do(out)
 	// A dial failure means the turn that built this gateway is over. Answering
 	// 503 keeps ccw's failover moving: it retries 503 and moves to the next
@@ -327,6 +327,83 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(assembled)
 }
 
+// sseBlock is one content block of the reply being assembled.
+//
+// The handler streams a Vertex-shaped reply in which content arrives as indexed
+// blocks: content_block_start names the type, each content_block_delta carries
+// a text_delta or a thinking_delta for that index, and content_block_stop
+// closes it. Dia's own request asks for adaptive thinking, so blocks are
+// reassembled in order rather than flattened into one string.
+type sseBlock struct {
+	kind      string
+	toolName  string
+	toolInput strings.Builder
+	thinking  strings.Builder
+	text      strings.Builder
+	signature strings.Builder
+}
+
+// sseMessage is the part of a message_start event that belongs in the reply.
+type sseMessage struct {
+	ID    string `json:"id"`
+	Model string `json:"model"`
+	Role  string `json:"role"`
+	Usage struct {
+		InputTokens int `json:"input_tokens"`
+	} `json:"usage"`
+}
+
+// sseContentBlock is the part of a content_block_start event that describes the
+// block it opens.
+type sseContentBlock struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+}
+
+// sseDelta is the delta an event carries. A content_block_delta reads the part
+// that grows one block, a message_delta the stop reason, so both share a type.
+type sseDelta struct {
+	Type        string `json:"type"`
+	Text        string `json:"text"`
+	Thinking    string `json:"thinking"`
+	Signature   string `json:"signature"`
+	PartialJSON string `json:"partial_json"`
+	StopReason  string `json:"stop_reason"`
+}
+
+// sseEvent is one decoded data line of the stream.
+type sseEvent struct {
+	Type         string          `json:"type"`
+	Index        int             `json:"index"`
+	Message      sseMessage      `json:"message"`
+	ContentBlock sseContentBlock `json:"content_block"`
+	Delta        sseDelta        `json:"delta"`
+	Usage        struct {
+		OutputTokens int `json:"output_tokens"`
+	} `json:"usage"`
+}
+
+// sseAssembly holds what the events seen so far have said about the reply.
+//
+// A stream that was cut before its message_delta, or that failed mid-answer,
+// still has to become a valid Messages object, so the fields start at values
+// that keep the object complete on their own.
+type sseAssembly struct {
+	msgID      string
+	model      string
+	role       string
+	stopReason string
+	inTokens   int
+	outTokens  int
+	blocks     []*sseBlock
+}
+
+// newSSEAssembly returns an assembly carrying the defaults a Messages reply
+// needs, which are what a turn that never reported them is answered with.
+func newSSEAssembly() *sseAssembly {
+	return &sseAssembly{role: "assistant", stopReason: "end_turn"}
+}
+
 // assembleSSE reads Anthropic SSE events from an HTTP response and packages
 // them into a non-streaming Anthropic Messages response.
 func assembleSSE(resp *http.Response, reverse map[string]string) ([]byte, int, error) {
@@ -335,165 +412,167 @@ func assembleSSE(resp *http.Response, reverse map[string]string) ([]byte, int, e
 		return raw, resp.StatusCode, nil
 	}
 	scanner := bufio.NewScanner(resp.Body)
-	// The handler streams a Vertex-shaped reply in which content arrives as
-	// indexed blocks: content_block_start names the type, each
-	// content_block_delta carries a text_delta or a thinking_delta for that
-	// index, and content_block_stop closes it. Dia's own request asks for
-	// adaptive thinking, so blocks are reassembled in order rather than
-	// flattened into one string.
-	type block struct {
-		kind      string
-		toolName  string
-		toolInput strings.Builder
-		thinking  strings.Builder
-		text      strings.Builder
-		signature strings.Builder
-	}
-	var (
-		msgID      string
-		model      string
-		role       = "assistant"
-		stopReason = "end_turn"
-		inTokens   int
-		outTokens  int
-		blocks     []*block
-	)
+	assembly := newSSEAssembly()
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data: ") {
 			continue
 		}
-		data := strings.TrimPrefix(line, "data: ")
-		var payload struct {
-			Type    string `json:"type"`
-			Index   int    `json:"index"`
-			Message struct {
-				ID    string `json:"id"`
-				Model string `json:"model"`
-				Role  string `json:"role"`
-				Usage struct {
-					InputTokens int `json:"input_tokens"`
-				} `json:"usage"`
-			} `json:"message"`
-			ContentBlock struct {
-				Type string `json:"type"`
-				Name string `json:"name"`
-			} `json:"content_block"`
-			Delta struct {
-				Type        string `json:"type"`
-				Text        string `json:"text"`
-				Thinking    string `json:"thinking"`
-				Signature   string `json:"signature"`
-				PartialJSON string `json:"partial_json"`
-				StopReason  string `json:"stop_reason"`
-			} `json:"delta"`
-			Usage struct {
-				OutputTokens int `json:"output_tokens"`
-			} `json:"usage"`
-		}
-		if json.Unmarshal([]byte(data), &payload) != nil {
+		var event sseEvent
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event) != nil {
 			continue
 		}
-		switch payload.Type {
-		case "message_start":
-			msgID = payload.Message.ID
-			model = payload.Message.Model
-			if payload.Message.Role != "" {
-				role = payload.Message.Role
-			}
-			inTokens = payload.Message.Usage.InputTokens
-		case "content_block_start", "content_block_delta":
-			for len(blocks) <= payload.Index {
-				blocks = append(blocks, nil)
-			}
-			blk := blocks[payload.Index]
-			if blk == nil {
-				blk = &block{kind: "text"}
-				blocks[payload.Index] = blk
-			}
-			if payload.Type == "content_block_start" {
-				if kind := payload.ContentBlock.Type; kind != "" {
-					blk.kind = kind
-				}
-				blk.toolName = payload.ContentBlock.Name
-				continue
-			}
-			switch payload.Delta.Type {
-			case "thinking_delta":
-				blk.kind = "thinking"
-				blk.thinking.WriteString(payload.Delta.Thinking)
-			case "signature_delta":
-				blk.signature.WriteString(payload.Delta.Signature)
-			case "input_json_delta":
-				blk.toolInput.WriteString(payload.Delta.PartialJSON)
-			default:
-				blk.text.WriteString(payload.Delta.Text)
-			}
-		case "message_delta":
-			if payload.Delta.StopReason != "" {
-				stopReason = payload.Delta.StopReason
-			}
-			if payload.Usage.OutputTokens != 0 {
-				outTokens = payload.Usage.OutputTokens
-			}
-		}
+		assembly.consume(event)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, 0, err
 	}
-	content := make([]map[string]any, 0, len(blocks))
-	for _, blk := range blocks {
+	raw, err := json.Marshal(assembly.message(reverse))
+	return raw, http.StatusOK, err
+}
+
+// consume folds one event into the assembly. An event the reply does not need,
+// such as a ping that holds the stream open or a content_block_stop that closes
+// a block already collected, leaves it untouched.
+func (a *sseAssembly) consume(event sseEvent) {
+	switch event.Type {
+	case "message_start":
+		a.msgID = event.Message.ID
+		a.model = event.Message.Model
+		if event.Message.Role != "" {
+			a.role = event.Message.Role
+		}
+		a.inTokens = event.Message.Usage.InputTokens
+	case "content_block_start", "content_block_delta":
+		blk := a.blockAt(event.Index)
+		if event.Type == "content_block_start" {
+			openBlock(blk, event.ContentBlock)
+			return
+		}
+		writeDelta(blk, event.Delta)
+	case "message_delta":
+		if event.Delta.StopReason != "" {
+			a.stopReason = event.Delta.StopReason
+		}
+		if event.Usage.OutputTokens != 0 {
+			a.outTokens = event.Usage.OutputTokens
+		}
+	}
+}
+
+// blockAt returns the block an index names, creating it when the index is new or
+// when the stream jumped over it and only a delta names it. An index whose start
+// was lost still collects its text, and the gap stays empty so later blocks keep
+// the position the stream gave them.
+func (a *sseAssembly) blockAt(index int) *sseBlock {
+	for len(a.blocks) <= index {
+		a.blocks = append(a.blocks, nil)
+	}
+	if a.blocks[index] == nil {
+		a.blocks[index] = &sseBlock{kind: "text"}
+	}
+	return a.blocks[index]
+}
+
+// openBlock records what a content_block_start says about the block it opens. An
+// event with no type leaves the default text kind in place, because that is the
+// shape a block of plain text arrives in.
+func openBlock(blk *sseBlock, cb sseContentBlock) {
+	if kind := cb.Type; kind != "" {
+		blk.kind = kind
+	}
+	blk.toolName = cb.Name
+}
+
+// writeDelta folds one content_block_delta into the block it names. The delta
+// type says which part of the block grows, and a type naming none of them
+// carries text.
+func writeDelta(blk *sseBlock, delta sseDelta) {
+	switch delta.Type {
+	case "thinking_delta":
+		blk.kind = "thinking"
+		blk.thinking.WriteString(delta.Thinking)
+	case "signature_delta":
+		blk.signature.WriteString(delta.Signature)
+	case "input_json_delta":
+		blk.toolInput.WriteString(delta.PartialJSON)
+	default:
+		blk.text.WriteString(delta.Text)
+	}
+}
+
+// content turns the blocks collected so far into the reply's content array,
+// leaving out an index the stream never filled.
+func (a *sseAssembly) content(reverse map[string]string) []map[string]any {
+	content := make([]map[string]any, 0, len(a.blocks))
+	for _, blk := range a.blocks {
 		if blk == nil {
 			continue
 		}
-		switch blk.kind {
-		case "thinking":
-			item := map[string]any{"type": "thinking", "thinking": blk.thinking.String()}
-			if blk.signature.Len() > 0 {
-				item["signature"] = blk.signature.String()
-			}
-			content = append(content, item)
-		case "tool_use":
-			name := blk.toolName
-			if original, ok := reverse[name]; ok {
-				name = original
-			}
-			// An upstream that stops mid-tool would leave invalid JSON, so a
-			// block that never completed becomes an empty object rather than a
-			// parse error the caller cannot act on.
-			input := json.RawMessage(blk.toolInput.String())
-			if len(input) == 0 || !json.Valid(input) {
-				input = json.RawMessage("{}")
-			}
-			content = append(content, map[string]any{
-				"type":  "tool_use",
-				"id":    toolUseID(blk.toolName, len(content)),
-				"name":  name,
-				"input": input,
-			})
-		case "redacted_thinking":
-			content = append(content, map[string]any{"type": "redacted_thinking", "data": ""})
-		default:
-			if blk.text.Len() == 0 {
-				continue
-			}
-			content = append(content, map[string]any{"type": "text", "text": blk.text.String()})
+		item, ok := contentItem(blk, len(content), reverse)
+		if !ok {
+			continue
 		}
+		content = append(content, item)
 	}
-	res := map[string]any{
-		"id":          msgID,
+	return content
+}
+
+// contentItem packages one block as a content entry of the reply. It reports
+// false for a block that has nothing to show, so a text block the model opened
+// and never wrote does not become an empty entry the caller would read as
+// content.
+func contentItem(blk *sseBlock, index int, reverse map[string]string) (map[string]any, bool) {
+	switch blk.kind {
+	case "thinking":
+		item := map[string]any{"type": "thinking", "thinking": blk.thinking.String()}
+		if blk.signature.Len() > 0 {
+			item["signature"] = blk.signature.String()
+		}
+		return item, true
+	case "tool_use":
+		name := blk.toolName
+		if original, ok := reverse[name]; ok {
+			name = original
+		}
+		// An upstream that stops mid-tool would leave invalid JSON, so a
+		// block that never completed becomes an empty object rather than a
+		// parse error the caller cannot act on.
+		input := json.RawMessage(blk.toolInput.String())
+		if len(input) == 0 || !json.Valid(input) {
+			input = json.RawMessage("{}")
+		}
+		return map[string]any{
+			"type":  "tool_use",
+			"id":    toolUseID(blk.toolName, index),
+			"name":  name,
+			"input": input,
+		}, true
+	case "redacted_thinking":
+		return map[string]any{"type": "redacted_thinking", "data": ""}, true
+	default:
+		if blk.text.Len() == 0 {
+			return nil, false
+		}
+		return map[string]any{"type": "text", "text": blk.text.String()}, true
+	}
+}
+
+// message packages everything the stream said into one non-streaming Messages
+// reply.
+func (a *sseAssembly) message(reverse map[string]string) map[string]any {
+	return map[string]any{
+		"id":          a.msgID,
 		"type":        "message",
-		"role":        role,
-		"model":       model,
-		"content":     content,
-		"stop_reason": stopReason,
+		"role":        a.role,
+		"model":       a.model,
+		"content":     a.content(reverse),
+		"stop_reason": a.stopReason,
 		"usage": map[string]int{
-			"input_tokens":  inTokens,
-			"output_tokens": outTokens,
+			"input_tokens":  a.inTokens,
+			"output_tokens": a.outTokens,
 		},
 	}
-	raw, err := json.Marshal(res)
-	return raw, http.StatusOK, err
 }
 
 // toolUseID gives an assembled tool_use block an id when the stream did not
@@ -674,11 +753,11 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 // diaModels are the models Dia's gateway serves on every hop of a turn, each
 // measured by switching to it after another model had already run.
 //
-// claude-sonnet-5-5 is deliberately absent. The handler routes to Bedrock for
-// the first model of a turn and to Vertex for every model switch after that,
-// and Vertex answers 400 "not whitelisted for use-case [dia-browser]" for that
-// one name. Offering it would mean a model that answers most turns and then
-// fails the moment a session changes model.
+// claude-sonnet-5-5 is deliberately absent. Dia's handler builds exactly one
+// gateway per turn and it is a Vertex one, and Vertex answers 400 "not
+// whitelisted for use-case [dia-browser]" for that one name. Offering it would
+// mean a model that answers most turns and then fails the moment a session
+// changes model.
 var diaModels = []string{
 	"claude-opus-5-5",
 	"claude-opus-5",
