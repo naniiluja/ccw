@@ -41,6 +41,43 @@ it at ccw with `ANTHROPIC_BASE_URL` and the ccw API key, in the `env` block of
 
   Without them Claude Code compacts a 1M model at 200k.
 
+### Routing by request class
+
+An admin can send each kind of request to its own model with `POST /api/routing`
+(read it back with `GET /api/routing`):
+
+```json
+{
+  "background": "groq/llama-3.1-8b-instant",
+  "think": "antigravity/claude-opus-4-6-thinking",
+  "longContext": "antigravity/gemini-3.7-pro",
+  "webSearch": "antigravity/gemini-3.7-flash",
+  "image": "antigravity/claude-sonnet-4-6",
+  "longContextThreshold": 60000
+}
+```
+
+A class left empty keeps the model the request names, and a model that names
+its provider (`groq/llama-3.3-70b-versatile`) is never replaced: routing only
+fills in for a bare model id. ccw reads the class in this order and stops at the
+first match:
+
+1. The `x-claude-code-request-class` header: `auxiliary` and `compaction` are
+   `background`; `main`, `subagent` and any other value go on to the body.
+2. `thinking` enabled (or adaptive): `think`.
+3. A token estimate above `longContextThreshold`: `longContext`.
+4. The hosted web search tool: `webSearch`.
+5. An image block: `image`.
+
+Claude Code sends the header only when asked to, in the `env` block:
+
+```json
+"CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1"
+```
+
+Without it, ccw has no way to tell a background call apart and classifies from
+the request body alone (steps 2 to 5).
+
 ## What was tried
 
 Run against a live ccw, with the config above in a scratch

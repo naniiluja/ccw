@@ -17,6 +17,7 @@ var adminAPIRoutes = []struct{ method, path, body string }{
 	{"POST", "/api/accounts/no-such-account/active", `{"active":true}`},
 	{"POST", "/api/accounts/no-such-account/test", `{}`},
 	{"POST", "/api/providers/groq/rotation", `{"mode":"fallback"}`},
+	{"POST", "/api/routing", `{"think":"groq/qwen-qwq"}`},
 	{"POST", "/api/providers/groq/model-policy", `{"autoTest":false,"onlyFree":true}`},
 	{"POST", "/api/providers/groq/models/active", `{"models":["llama"],"active":true}`},
 	{"POST", "/api/providers/groq/models/delete", `{"models":["llama"]}`},
@@ -58,6 +59,9 @@ func TestAdminAPIRoutesRefuseADashboardKey(t *testing.T) {
 	}
 	if rot := a.rotation("groq"); rot.Mode == RotateFallback {
 		t.Error("a dashboard key set the rotation")
+	}
+	if a.routing().Think != "" {
+		t.Error("a dashboard key set the routing")
 	}
 	for _, rt := range adminAPIRoutes {
 		if rec := sendAs(h, rt.method, rt.path, rt.body, cfg.APIToken); rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
