@@ -1,6 +1,7 @@
 package translate
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -56,6 +57,67 @@ func TestAStringSystemPromptLeadsTheFoldedTurns(t *testing.T) {
 	system, _ := out["system"].([]any)
 	if len(system) != 2 || system[0].(map[string]any)["text"] != "base" || system[1].(map[string]any)["text"] != "style" {
 		t.Errorf("system = %v, want base then style", system)
+	}
+}
+
+// The attribution block Claude Code prepends to the system prompt is stripped
+// positionally by api.anthropic.com, so it has to stay the first entry and stay
+// alone: a merged block that starts with the header is dropped whole. Folding a
+// system turn must not reorder, merge into or move that entry.
+func TestTheAttributionBlockStaysFirstWhenSystemTurnsAreFolded(t *testing.T) {
+	const attribution = `x-anthropic-billing-header: cc_version=2.1.0; cc_entrypoint=cli; cch=0abc`
+	// An array prompt keeps its entries as they came, so the attribution block is
+	// first and alone; a string prompt arrives as one block and stays one block,
+	// still first.
+	for _, tc := range []struct {
+		name   string
+		system string
+		want   []string
+	}{
+		{
+			"an array prompt",
+			`[{"type":"text","text":"` + attribution + `","cache_control":{"type":"ephemeral"}},{"type":"text","text":"base"}]`,
+			[]string{attribution, "base", "style one", "style two"},
+		},
+		{
+			"a string prompt",
+			`"` + attribution + `\n\nYou are Claude."`,
+			[]string{attribution + "\n\nYou are Claude.", "style one", "style two"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed := heal(t, `{"model":"m","system":`+tc.system+`,"messages":[
+			 {"role":"system","content":"style one"},
+			 {"role":"developer","content":[{"type":"text","text":"style two"}]},
+			 {"role":"user","content":"hi"}]}`)
+			if !changed {
+				t.Fatal("a history with system turns was left alone")
+			}
+			var got []string
+			for _, s := range list(out["system"]) {
+				got = append(got, str(asObj(s)["text"]))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("system = %q, want the attribution block first and alone, then what was there, then the turns", got)
+			}
+		})
+	}
+}
+
+// An empty system turn contributes nothing, but it must not cost the request the
+// system prompt it already carried: that prompt holds the attribution block, and
+// dropping it is the one reshape the gateway docs warn about.
+func TestAnEmptySystemTurnKeepsTheSystemPromptItFound(t *testing.T) {
+	const attribution = "x-anthropic-billing-header: cc_version=2.1.0; cc_entrypoint=cli; cch=0abc"
+	out, changed := heal(t, `{"model":"m","system":[{"type":"text","text":"`+attribution+`"}],"messages":[
+	 {"role":"system","content":""},
+	 {"role":"user","content":"hi"}]}`)
+	if !changed {
+		t.Fatal("the system turn was left in messages")
+	}
+	system := list(out["system"])
+	if len(system) != 1 || str(asObj(system[0])["text"]) != attribution {
+		t.Errorf("system = %v, want the attribution block kept on its own", out["system"])
 	}
 }
 

@@ -147,6 +147,11 @@ func HealAnthropic(body []byte) ([]byte, bool) {
 // role "system". The Messages shape has no such role, so healTurns would drop
 // it and the model would answer without the instructions; folding keeps them,
 // as the chat and Gemini translations already do for their own system turns.
+//
+// Claude Code also puts its attribution block, the text starting with
+// "x-anthropic-billing-header", first in the system prompt. api.anthropic.com
+// strips it positionally, so folding appends and never merges into it, and a
+// turn with no text of its own leaves that prompt exactly as it came.
 func foldSystemTurns(in obj, raw []any) ([]any, bool) {
 	var extra []any
 	kept := make([]any, 0, len(raw))
@@ -165,20 +170,23 @@ func foldSystemTurns(in obj, raw []any) ([]any, bool) {
 	if len(kept) == len(raw) {
 		return raw, false
 	}
+	var prompt []any
 	switch s := in["system"].(type) {
 	case string:
 		if s != "" {
 			extra = append([]any{obj{"type": "text", "text": s}}, extra...)
 		}
-		in["system"] = extra
+		prompt = extra
 	case []any:
-		in["system"] = append(s, extra...)
+		prompt = append(s, extra...)
 	default:
-		in["system"] = extra
+		prompt = extra
 	}
-	if len(extra) == 0 {
+	if len(prompt) == 0 {
 		delete(in, "system")
+		return kept, true
 	}
+	in["system"] = prompt
 	return kept, true
 }
 
