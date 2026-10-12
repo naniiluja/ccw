@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -459,6 +460,95 @@ func TestARequestWithNoThinkingKeepsNone(t *testing.T) {
 	}
 	if _, ok := body["output_config"]; ok {
 		t.Errorf("upstream body grew an output_config: %v", body["output_config"])
+	}
+}
+
+// betaFieldCases is the EP/BVA matrix for the fields that are each valid only
+// alongside a beta header the bridge does not send: a body with none of them, a
+// body with all of them, and each of them in the two states that differ — alone
+// in its group, or beside something the gateway does take.
+var betaFieldCases = []struct {
+	name string
+	in   string
+	want string
+}{
+	{
+		name: "an empty body stays empty",
+		in:   `{}`,
+		want: `{}`,
+	},
+	{
+		name: "a body with none of the fields is untouched",
+		in:   `{"model":"claude-opus-4-8","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`,
+		want: `{"model":"claude-opus-4-8","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`,
+	},
+	{
+		name: "context_management is dropped",
+		in:   `{"model":"claude-opus-4-8","context_management":{"edits":[{"type":"clear_tool_uses_20250919"}]}}`,
+		want: `{"model":"claude-opus-4-8"}`,
+	},
+	{
+		name: "an output_config holding only effort is kept",
+		in:   `{"output_config":{"effort":"low"}}`,
+		want: `{"output_config":{"effort":"low"}}`,
+	},
+	{
+		name: "an output_config beside format keeps the effort",
+		in:   `{"output_config":{"format":{"type":"json_schema","schema":{"type":"object"}},"effort":"high"}}`,
+		want: `{"output_config":{"effort":"high"}}`,
+	},
+	{
+		name: "an output_config with nothing the gateway takes is dropped",
+		in:   `{"output_config":{"format":{"type":"json_schema"},"task_budget":{"max_tokens":4096}}}`,
+		want: `{}`,
+	},
+	{
+		name: "an empty tool list is dropped",
+		in:   `{"model":"claude-opus-4-8","tools":[]}`,
+		want: `{"model":"claude-opus-4-8"}`,
+	},
+	{
+		name: "a tool Dia already names keeps its schema and loses the rest",
+		in: `{"tools":[{"name":"Bash","description":"b","input_schema":{"type":"object","properties":{"command":{"type":"string"}}},` +
+			`"strict":true,"defer_loading":true,"eager_input_streaming":true}]}`,
+		want: `{"tools":[{"name":"Bash","description":"b","input_schema":{"type":"object","properties":{"command":{"type":"string"}}}}]}`,
+	},
+	{
+		name: "a lowercase tool is renamed and loses the rest",
+		in:   `{"tools":[{"name":"shell","description":"s","input_schema":{"type":"object"},"strict":true}]}`,
+		want: `{"tools":[{"name":"Bash","description":"s","input_schema":{"type":"object"}}]}`,
+	},
+	{
+		// A fixed budget replaces output_config wholesale, so the strip has to run
+		// after the thinking pass for the effort level to be the only field left.
+		name: "a fixed thinking budget still lands on an effort level",
+		in:   `{"thinking":{"type":"enabled","budget_tokens":51200},"output_config":{"format":{"type":"json_schema"}}}`,
+		want: `{"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}`,
+	},
+}
+
+// The gateway refuses a field that is only valid behind a beta header the
+// bridge does not send, and the refusal ends the handler turn, so those fields
+// are taken out rather than passed on.
+func TestApplyCompatDropsTheFieldsThatPairWithABetaHeader(t *testing.T) {
+	for _, tc := range betaFieldCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var body map[string]any
+			if err := json.Unmarshal([]byte(tc.in), &body); err != nil {
+				t.Fatalf("decode the request: %v", err)
+			}
+			var want any
+			if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
+				t.Fatalf("decode the expectation: %v", err)
+			}
+
+			applyCompat(body)
+
+			if !reflect.DeepEqual(body, want) {
+				got, _ := json.Marshal(body)
+				t.Errorf("body sent upstream = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 
