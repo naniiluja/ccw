@@ -8,8 +8,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { InlineError } from './inline-error'
 import { ProviderDetail } from './provider-detail'
 import { ProviderList } from './provider-list'
+import { FallbackTab } from './fallback-tab'
 import { RoutingTab } from './routing-tab'
-import { routingStrings } from './strings'
+import { fallbackStrings, routingStrings, visionStrings } from './strings'
+import { VisionTab } from './vision-tab'
 
 export default function ProvidersPage() {
   const providers = useProviders()
@@ -36,6 +38,8 @@ export default function ProvidersPage() {
         <TabsList>
           <TabsTrigger value="providers">Nhà cung cấp</TabsTrigger>
           <TabsTrigger value="routing">{routingStrings.tab}</TabsTrigger>
+          <TabsTrigger value="fallback">{fallbackStrings.tab}</TabsTrigger>
+          <TabsTrigger value="vision">{visionStrings.tab}</TabsTrigger>
         </TabsList>
         <TabsContent value="providers" className="mt-4">
       {providers.isPending ? (
@@ -98,6 +102,12 @@ export default function ProvidersPage() {
         </TabsContent>
         <TabsContent value="routing" className="mt-4">
           <RoutingTab />
+        </TabsContent>
+        <TabsContent value="fallback" className="mt-4">
+          <FallbackTab />
+        </TabsContent>
+        <TabsContent value="vision" className="mt-4">
+          <VisionTab />
         </TabsContent>
       </Tabs>
     </div>
