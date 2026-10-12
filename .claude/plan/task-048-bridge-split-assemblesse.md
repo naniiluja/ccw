@@ -34,3 +34,4 @@ Thêm test đặc tả vào `bridge_test.go` cho từng nhánh liệt kê ở tr
 ## Notes / best-practice sources
 - Refactor và feature là hai task riêng (049 là feature phụ thuộc task này).
 - Báo cáo slice 5: `assembleSSE` cyclomatic 29 (`bridge.go:332`), `messages` 19 (`bridge.go:205`).
+- Đo lại sau khi tách (`gocyclo -over 0 ./internal/diabridge/`): `assembleSSE` 29 → 6; các bước mới `consume` 8, `contentItem` 9, `writeDelta` 4, `blockAt` 3, `content` 4, `message` 1, `openBlock` 2, `newSSEAssembly` 1. Không hàm nào của package vượt ngưỡng 30.
