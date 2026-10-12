@@ -90,6 +90,26 @@
           "400": { "$ref": "#/components/responses/AnthropicError" }
         }
       }
+    },
+    "/api/routing": {
+      "get": {
+        "summary": "Read which model each request class goes to",
+        "description": "Any token, API key or session may read it. A class left empty keeps the caller's model.",
+        "responses": {
+          "200": { "description": "The routing config", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RoutingConfig" } } } },
+          "401": { "description": "No or a wrong credential", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlainError" } } } }
+        }
+      },
+      "post": {
+        "summary": "Replace which model each request class goes to",
+        "description": "Admin only: a session or the master token; a dashboard API key gets 403. The class is read in order: the x-claude-code-request-class header (auxiliary and compaction are background), thinking on, an estimate above longContextThreshold, a web search tool, an image block. A model that names its provider is never replaced.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RoutingConfig" } } } },
+        "responses": {
+          "200": { "description": "The stored config", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RoutingConfig" } } } },
+          "400": { "description": "A model that is not \"<provider>/<model>\" of a known provider, a threshold that is not positive, or a body over 64 KiB", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlainError" } } } },
+          "403": { "description": "A dashboard API key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlainError" } } } }
+        }
+      }
     }
   },
   "components": {
@@ -197,6 +217,23 @@
           "choices": { "type": "array" },
           "usage": { "type": "object" }
         }
+      },
+      "RoutingConfig": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "background": { "type": "string", "description": "\"<provider>/<model>\" for Claude Code's auxiliary and compaction calls, or empty" },
+          "think": { "type": "string", "description": "For a request with thinking enabled or adaptive" },
+          "longContext": { "type": "string", "description": "For a request estimated above longContextThreshold tokens" },
+          "webSearch": { "type": "string", "description": "For a request that declares the hosted web search tool" },
+          "image": { "type": "string", "description": "For a request with an image block" },
+          "longContextThreshold": { "type": "integer", "minimum": 1, "default": 60000 }
+        }
+      },
+      "PlainError": {
+        "type": "object",
+        "required": ["error"],
+        "properties": { "error": { "type": "string" } }
       },
       "MessagesRequest": {
         "type": "object",

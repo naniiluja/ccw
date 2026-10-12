@@ -85,6 +85,7 @@ func (a *api) v1(w http.ResponseWriter, r *http.Request) {
 		refusal.write(w)
 		return
 	}
+	a.routeByClass(r, &req)
 	targets, refusal := a.selectTargets(r, &req)
 	if refusal != nil {
 		refusal.write(w)
