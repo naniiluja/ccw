@@ -141,3 +141,29 @@ func TestTheFrontFaceStartsRecoveryWhenDiaHasNoGateway(t *testing.T) {
 		t.Errorf("status = %d, want 503 for a Dia turn with no gateway", rec.Code)
 	}
 }
+
+// The keystroke order is the whole trick, and the space in the middle is the
+// step that is easy to lose: typed on its own "bridge" is submitted as a
+// browser omnibox query and ends up in Google instead of the chat, so Dia never
+// builds a gateway and every caller keeps its 503.
+//
+// The order is asserted on the script itself rather than on Dia, so a later edit
+// that drops a step fails here instead of at the keyboard.
+func TestTheRecoveryKeystrokesRunBridgeSpaceDownEnter(t *testing.T) {
+	want := []string{
+		`keystroke "` + recoverMessage + `"`,
+		"key code 49",  // space
+		"key code 125", // down
+		"key code 36",  // return
+	}
+
+	at := -1
+	for _, step := range want {
+		i := strings.Index(recoverScript[at+1:], step)
+		if i < 0 {
+			t.Fatalf("recoverScript is missing %q, so the keystrokes do not reach bridge mode:\n%s",
+				step, recoverScript)
+		}
+		at += i + 1
+	}
+}

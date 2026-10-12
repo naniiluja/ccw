@@ -11,13 +11,14 @@ package diabridge
 // into Dia and sends it. The caller's own request then runs against the new
 // gateway instead of being turned away.
 //
-// The message is delivered with clicks and the clipboard, never with a keystroke.
-// Sending keys from a background process needs macOS Accessibility and Screen
-// Recording, which raise a permission prompt nobody is there to answer; the
-// script then fails with -1712 or 1002 and the caller gets its 503. Clicking and
-// pasting need no grant at all, so recovery works for a plain daemon with no
-// setup. The one thing that does need a grant is the final Return, and it is only
-// reachable from a process that already has one.
+// The message is delivered as a keystroke, because Dia's chat field will not
+// take one any other way: the bridge word only reaches bridge mode through the
+// key sequence below, and no click path exists that reaches the Send button (it
+// lives in Dia's webview, which ignores synthetic mouse events from System
+// Events). Keystrokes from a background process need macOS Accessibility, a
+// one-time grant in System Settings; without it the script fails with -1712 or
+// 1002 and the caller gets its 503 with the same instruction to type the word by
+// hand.
 
 import (
 	"context"
@@ -51,11 +52,11 @@ const recoverMessage = "bridge"
 
 // recoverScript types the bridge message into Dia and sends it.
 //
-// Four details are load-bearing, each found by watching the script fail against
+// Five details are load-bearing, each found by watching the script fail against
 // the real app.
 //
 // `with timeout` has to wrap the tell chain: System Events gives up on an
-// AppleEvent after two seconds and the pauses below add up to about six, so
+// AppleEvent after two seconds and the pauses below add up to about eight, so
 // without it the script fails with -1712 having typed nothing.
 //
 // Dia is brought forward with `set frontmost`, not `activate`. Used together they
@@ -65,10 +66,13 @@ const recoverMessage = "bridge"
 // Command-T opens a new chat tab, which a tab whose turn was stopped cannot do
 // on its own.
 //
-// The message is followed by a Down and then a Return. Dia's suggestion list puts
-// a Google search first, so a Return on its own runs the search and never reaches
-// bridge mode; the Down has to arrive while the list is still showing, which is
-// what the delay before it is for.
+// The message is followed by a Space, then a Down, then a Return. The Space is
+// what turns the word into Dia's bridge chip: typed on its own, "bridge" is
+// submitted as a browser omnibox query and ends up in Google, so Dia never
+// builds a gateway and the caller keeps its 503. The Down then moves focus off
+// the chip, which space alone leaves selected in browse mode, so the Return goes
+// straight out as a chat turn. The Down has to arrive while the suggestion list
+// is still showing, which is what the delay before it is for.
 const recoverScript = `tell application "System Events"
 	with timeout of 30 seconds
 		tell process "Dia"
@@ -78,6 +82,8 @@ const recoverScript = `tell application "System Events"
 			delay 1.8
 			keystroke "` + recoverMessage + `"
 			delay 2.0
+			key code 49
+			delay 1.5
 			key code 125
 			delay 1.2
 			key code 36
