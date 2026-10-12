@@ -11,7 +11,7 @@ Mỗi luật ghi kèm **cách kiểm**:
 - `go vet ./...` sạch. `[tool]`
 - `staticcheck ./...` sạch với bộ mặc định cộng ST1003, ST1016 (`staticcheck.conf`). Muốn tắt một check phải ghi lý do và số đo vào chính file đó. `[tool]`
 - Độ phức tạp cyclomatic mỗi hàm **tối đa 30** (`gocyclo -over 30`, bỏ qua `_test.go`). Hàm cao nhất hiện nay đúng bằng ngưỡng: `(*api).reviewErrorGroup` 30 (`internal/httpapi/errreview.go`), nên thêm một nhánh vào nó là đỏ; tách thành bước có tên trước. `[tool]`
-- File `.go` không test **tối đa 1000 dòng**; file test được miễn (bảng case dài ra theo số case). `[tool]` `TestNonTestGoFilesStayUnderTheSizeLimit`. Lớn nhất hiện nay: `httpapi/v1.go` 969, `httpapi/quota.go` 910, `httpapi/quota_resets.go` 874.
+- File `.go` không test **tối đa 1000 dòng**; file test được miễn (bảng case dài ra theo số case). `[tool]` `TestNonTestGoFilesStayUnderTheSizeLimit`. Lớn nhất hiện nay: `diabridge/bridge.go` 995, `httpapi/quota.go` 916, `httpapi/v1.go` 910, `httpapi/quota_resets.go` 874.
 - Đúng một comment `// Package x ...` mỗi package (lệnh dùng `// Command x ...`). `[tool]` `TestEachPackageHasExactlyOnePackageComment`.
 - Không vòng import, chỉ `cmd/ccw` import `internal/httpapi`, `store` không import `httpapi`/`translate`/`drift`. `[tool]` các test trong `arch_test.go`, chi tiết ở `architecture.md`.
 
