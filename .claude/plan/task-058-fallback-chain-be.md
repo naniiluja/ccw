@@ -25,6 +25,7 @@ Khi mọi tài khoản của một model đều thất bại bằng lỗi tạm 
 
 ## Files to touch
 - be/internal/httpapi/routing.go
+- be/internal/httpapi/fallback.go (mới, nơi chứa logic chuỗi fallback)
 - be/internal/httpapi/v1.go (hoặc file failover tương ứng, nơi vòng lặp tài khoản nằm)
 - be/internal/httpapi/server.go
 - be/internal/httpapi/openapi.json
