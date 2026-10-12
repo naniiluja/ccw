@@ -24,6 +24,49 @@ export const routingQuery = queryOptions({
 
 export const useRouting = () => useQuery(routingQuery)
 
+// Fallback chains (GET and POST /api/fallback, be/internal/httpapi/fallback.go):
+// a flat map of the model as the request names it to an ordered provider/model list.
+export type Fallback = Record<string, string[]>
+
+export const fallbackQuery = queryOptions({
+  queryKey: ['fallback'] as const,
+  queryFn: ({ signal }) => api<Fallback>('/api/fallback', { signal }),
+})
+
+export const useFallback = () => useQuery(fallbackQuery)
+
+export function useSetFallback() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (v: Fallback) =>
+      api<Fallback>('/api/fallback', { method: 'POST', body: { ...v } }),
+    onSuccess: (data) => qc.setQueryData(fallbackQuery.queryKey, data),
+  })
+}
+
+// Vision fusion (GET and POST /api/vision, be/internal/httpapi/vision.go).
+// An empty model turns the feature off; noVision lists model ids without vision.
+export interface Vision {
+  model: string
+  noVision: string[]
+}
+
+export const visionQuery = queryOptions({
+  queryKey: ['vision'] as const,
+  queryFn: ({ signal }) => api<Vision>('/api/vision', { signal }),
+})
+
+export const useVision = () => useQuery(visionQuery)
+
+export function useSetVision() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (v: Vision) =>
+      api<Vision>('/api/vision', { method: 'POST', body: { ...v } }),
+    onSuccess: (data) => qc.setQueryData(visionQuery.queryKey, data),
+  })
+}
+
 export function useSetRouting() {
   const qc = useQueryClient()
   return useMutation({

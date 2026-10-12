@@ -6,7 +6,7 @@
 - **MCP to use:** shadcn
 - **Gate (must be GREEN before the next slice):** `pnpm -C fe lint && pnpm -C fe typecheck && pnpm -C fe test && pnpm -C fe build` xanh
 - **Touches UI:** yes
-- **Runtime evidence:**
+- **Runtime evidence:** `bash scripts/ui-build.sh` then binary on 127.0.0.1:20191 with temp DB, POST /login (form) -> 302; GET /api/fallback -> `{}`, GET /api/vision -> `{"model":"","noVision":[]}`; POST /api/fallback `{"gpt-5":["groq/a"]}` -> 200 and read back identical; POST /api/vision `{"model":"","noVision":["m1"]}` -> 200 and read back identical; GET /ui/providers -> 200. Browser click-through: not run: no browser tool loaded in this session (MSW tests cover the UI behaviour). Server stopped.
 - **discipline:** off
 
 ## Goal (one sentence)
