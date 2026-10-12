@@ -28,6 +28,10 @@ Không có test tự động mới; cổng là `scripts/check.sh` và các test 
 - .claude/rules/tooling.md
 - .claude/rules/testing.md
 - .claude/rules/debugging.md
+- .claude/rules/coding-conventions.md
+- .claude/rules/error-handling.md
+- .claude/rules/frontend.md
+- .claude/rules/logging.md
 - .claude/plan/PLAN.md
 
 ## Steps (thin end-to-end slice)
