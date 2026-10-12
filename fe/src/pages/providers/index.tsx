@@ -4,9 +4,12 @@ import { useAccountCounts, useProviders } from '@/api/providers'
 import { PageHeader } from '@/components/app/page-header'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { InlineError } from './inline-error'
 import { ProviderDetail } from './provider-detail'
 import { ProviderList } from './provider-list'
+import { RoutingTab } from './routing-tab'
+import { routingStrings } from './strings'
 
 export default function ProvidersPage() {
   const providers = useProviders()
@@ -29,6 +32,12 @@ export default function ProvidersPage() {
         title="Nhà cung cấp"
         description="Nhà cung cấp, model và chính sách xoay vòng."
       />
+      <Tabs defaultValue="providers">
+        <TabsList>
+          <TabsTrigger value="providers">Nhà cung cấp</TabsTrigger>
+          <TabsTrigger value="routing">{routingStrings.tab}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="providers" className="mt-4">
       {providers.isPending ? (
         <div
           role="status"
@@ -86,6 +95,11 @@ export default function ProvidersPage() {
           )}
         </div>
       )}
+        </TabsContent>
+        <TabsContent value="routing" className="mt-4">
+          <RoutingTab />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

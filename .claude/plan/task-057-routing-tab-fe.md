@@ -6,7 +6,7 @@
 - **MCP to use:** shadcn (tra component có sẵn)
 - **Gate (must be GREEN before the next slice):** `pnpm -C fe lint && pnpm -C fe typecheck && pnpm -C fe test && pnpm -C fe build` xanh
 - **Touches UI:** yes
-- **Runtime evidence:**
+- **Runtime evidence:** bash scripts/ui-build.sh, built binary on 127.0.0.1:20190 with temp db -> GET /ui/providers 200, POST /login 302, GET /api/routing returned the default JSON with longContextThreshold 60000; not run: in-browser click-through of the Định tuyến tab (browser tools not used in this session), the tab behaviour is covered by routing-tab.test.tsx
 - **discipline:** off
 
 ## Goal (one sentence)

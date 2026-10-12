@@ -1,0 +1,165 @@
+import { zodResolver } from '@hookform/resolvers/zod'
+import { useForm } from 'react-hook-form'
+import { toast } from 'sonner'
+import { z } from 'zod'
+import { isApiError } from '@/api/client'
+import { type Routing, useRouting, useSetRouting } from '@/api/routing'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Spinner } from '@/components/ui/spinner'
+import { InlineError } from './inline-error'
+import { routingStrings as s } from './strings'
+
+const classes = ['background', 'think', 'longContext', 'webSearch', 'image'] as const
+
+// An empty value clears the class; otherwise it must be provider/model.
+const model = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || /^[^/\s]+\/\S+$/.test(v), { message: s.modelInvalid })
+
+const schema = z.object({
+  background: model,
+  think: model,
+  longContext: model,
+  webSearch: model,
+  image: model,
+  longContextThreshold: z
+    .string()
+    .trim()
+    .refine((v) => /^\d+$/.test(v) && Number(v) >= 1, {
+      message: s.thresholdInvalid,
+    }),
+})
+
+type Values = z.infer<typeof schema>
+
+const toValues = (r: Routing): Values => ({
+  background: r.background,
+  think: r.think,
+  longContext: r.longContext,
+  webSearch: r.webSearch,
+  image: r.image,
+  longContextThreshold: String(r.longContextThreshold),
+})
+
+export function RoutingTab() {
+  const query = useRouting()
+  if (query.isPending) {
+    return (
+      <div role="status" aria-label={s.loading} className="flex flex-col gap-3">
+        <Skeleton className="h-9" />
+        <Skeleton className="h-9" />
+        <Skeleton className="h-9" />
+      </div>
+    )
+  }
+  if (query.isError) {
+    return (
+      <InlineError
+        title={s.loadError}
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      />
+    )
+  }
+  return <RoutingForm routing={query.data} />
+}
+
+function RoutingForm({ routing }: { routing: Routing }) {
+  const save = useSetRouting()
+  const {
+    register,
+    handleSubmit,
+    setError,
+    reset,
+    formState: { errors },
+  } = useForm<Values>({
+    resolver: zodResolver(schema),
+    defaultValues: toValues(routing),
+  })
+  const serverError = errors.root?.message
+
+  const onSubmit = (v: Values) =>
+    save.mutate(
+      {
+        background: v.background,
+        think: v.think,
+        longContext: v.longContext,
+        webSearch: v.webSearch,
+        image: v.image,
+        longContextThreshold: Number(v.longContextThreshold),
+      },
+      {
+        onSuccess: (data) => {
+          reset(toValues(data))
+          toast.success(s.saved)
+        },
+        onError: (e) =>
+          setError('root', {
+            message: isApiError(e) && e.status === 400 ? s.rejected : s.failed,
+          }),
+      },
+    )
+
+  return (
+    <form onSubmit={handleSubmit(onSubmit)} noValidate className="flex max-w-xl flex-col gap-6">
+      <p className="text-sm text-muted-foreground">{s.intro}</p>
+      <FieldGroup>
+        {classes.map((c) => (
+          <Field key={c} data-invalid={errors[c] ? true : undefined}>
+            <FieldLabel htmlFor={`route-${c}`}>{s.rows[c].label}</FieldLabel>
+            <Input
+              id={`route-${c}`}
+              placeholder={s.modelPlaceholder}
+              autoComplete="off"
+              className="font-mono text-xs"
+              aria-invalid={errors[c] ? true : undefined}
+              {...register(c)}
+            />
+            <FieldDescription>{s.rows[c].hint}</FieldDescription>
+            {errors[c] ? <FieldError errors={[errors[c]]} /> : null}
+          </Field>
+        ))}
+        <Field data-invalid={errors.longContextThreshold ? true : undefined}>
+          <FieldLabel htmlFor="route-threshold">{s.thresholdLabel}</FieldLabel>
+          <Input
+            id="route-threshold"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            className="tabular-nums sm:w-40"
+            aria-invalid={errors.longContextThreshold ? true : undefined}
+            {...register('longContextThreshold')}
+          />
+          <FieldDescription>{s.thresholdHint}</FieldDescription>
+          {errors.longContextThreshold ? (
+            <FieldError errors={[errors.longContextThreshold]} />
+          ) : null}
+        </Field>
+      </FieldGroup>
+
+      {serverError ? (
+        <Alert variant="destructive">
+          <AlertDescription>{serverError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div>
+        <Button type="submit" disabled={save.isPending}>
+          {save.isPending ? <Spinner aria-hidden="true" /> : null}
+          {s.save}
+        </Button>
+      </div>
+    </form>
+  )
+}
