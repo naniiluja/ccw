@@ -98,7 +98,7 @@ type recoverer struct {
 	// deliver puts the message into Dia. It is a field so a test can drive
 	// recovery without a GUI, and so a machine that cannot is a no-op rather
 	// than a failure.
-	deliver func()
+	deliver func(ctx context.Context)
 	// lastAt is when a delivery last started, so callers arriving within the
 	// cooldown share one attempt instead of each sending their own.
 	mu     sync.Mutex
@@ -137,7 +137,7 @@ func (r *recoverer) waitFor(ctx context.Context, portFile string) bool {
 	deadline := time.Now().Add(recoverWait)
 	for {
 		if r.shouldDeliver() {
-			r.deliver()
+			r.deliver(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -166,8 +166,8 @@ func (r *recoverer) shouldDeliver() bool {
 }
 
 // deliverBridge types the bridge message into Dia and sends it.
-func deliverBridge() {
-	if err := runDia(recoverScript); err != nil {
+func deliverBridge(ctx context.Context) {
+	if err := runDia(ctx, recoverScript); err != nil {
 		slog.Warn("dia.recover.keystroke.fail", "err", err)
 		return
 	}
@@ -175,8 +175,14 @@ func deliverBridge() {
 }
 
 // runDia runs one AppleScript through osascript.
-func runDia(script string) error {
-	out, err := exec.Command("osascript", "-e", script).CombinedOutput()
+func runDia(ctx context.Context, script string) error {
+	return runCommand(ctx, "osascript", "-e", script)
+}
+
+// runCommand runs a command that is killed when ctx is cancelled, so a caller
+// that gave up or a bridge that closed does not leave osascript typing on.
+func runCommand(ctx context.Context, name string, args ...string) error {
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil {
 		return errorWithOutput(err, string(out))
 	}

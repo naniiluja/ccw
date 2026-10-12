@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/naniiluja/ccw/internal/websearch"
@@ -117,6 +118,12 @@ type Bridge struct {
 	recover   *recoverer
 	client    *http.Client
 
+	// ctx is cancelled by Close and bounds background recovery. recovering is
+	// set while one front-face recovery runs, so a burst of requests starts one.
+	ctx        context.Context
+	cancel     context.CancelFunc
+	recovering atomic.Bool
+
 	// search is the search service ccw runs for a client whose model cannot
 	// search on its own. It is the same service every other provider gets, so
 	// a ccw with an Antigravity account serves web search to Dia too.
@@ -125,7 +132,8 @@ type Bridge struct {
 
 // New returns a Bridge that reads gateway files from the default path.
 func New() *Bridge {
-	return &Bridge{portFile: portFilePath(), recover: newRecoverer(), client: newHandlerClient()}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Bridge{portFile: portFilePath(), recover: newRecoverer(), client: newHandlerClient(), ctx: ctx, cancel: cancel}
 }
 
 // newHandlerClient returns the client for the handler hop. It is its own
@@ -207,11 +215,14 @@ func (b *Bridge) forwardToHandler(w http.ResponseWriter, r *http.Request) {
 				// request that proves Dia is mid-turn, so a keystroke lands
 				// while its chat box is showing rather than being typed into
 				// whatever happens to be on screen.
-				go func() {
-					if b.recover.waitFor(context.Background(), b.portFile) {
-						slog.Info("dia.recover.front")
-					}
-				}()
+				if b.recovering.CompareAndSwap(false, true) {
+					go func() {
+						defer b.recovering.Store(false)
+						if b.recover.waitFor(b.ctx, b.portFile) {
+							slog.Info("dia.recover.front")
+						}
+					}()
+				}
 				// Leaving Out.URL without a host sends the request to
 				// ErrorHandler, which answers 503 instead of dialing a
 				// stale port.
@@ -827,6 +838,9 @@ func (b *Bridge) BackAddr() string { return b.backAddr }
 
 // Close stops both listeners.
 func (b *Bridge) Close() error {
+	if b.cancel != nil {
+		b.cancel()
+	}
 	var first error
 	for _, s := range []*http.Server{b.front, b.back} {
 		if s == nil {
