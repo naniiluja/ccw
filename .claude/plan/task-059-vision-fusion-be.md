@@ -25,7 +25,8 @@ Request có ảnh gửi tới model không đọc được ảnh vẫn được 
 
 ## Files to touch
 - be/internal/httpapi/vision.go (mới)
-- be/internal/httpapi/routing.go
+- be/internal/httpapi/v1.go (một lời gọi duy nhất)
+- be/internal/httpapi/adminroutes_test.go
 - be/internal/httpapi/server.go
 - be/internal/httpapi/openapi.json
 - be/internal/httpapi/vision_test.go (mới)
