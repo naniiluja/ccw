@@ -61,6 +61,10 @@ export const routingStrings = {
     'Chọn model xử lý từng lớp request. Để trống nếu không muốn ánh xạ lớp đó.',
   modelHint: 'Dạng nhà-cung-cấp/model, ví dụ groq/llama-3.3-70b-versatile.',
   modelPlaceholder: 'nhà-cung-cấp/model',
+  empty: 'Để trống',
+  searchPlaceholder: 'Tìm hoặc gõ nhà-cung-cấp/model',
+  noMatch: 'Không có model khớp.',
+  useTyped: (v: string) => `Dùng ${v}`,
   modelInvalid: 'Nhập dạng nhà-cung-cấp/model',
   thresholdLabel: 'Ngưỡng ngữ cảnh dài',
   thresholdHint: 'Request dài hơn ngưỡng này (đơn vị token) được xếp vào lớp ngữ cảnh dài.',
@@ -77,3 +81,6 @@ export const routingStrings = {
     image: { label: 'Ảnh', hint: 'Request có ảnh đính kèm.' },
   },
 } as const
+
+// Label of the first tab of the providers page.
+export const providersTab = 'Nhà cung cấp'

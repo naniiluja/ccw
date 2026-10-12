@@ -1,8 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useForm } from 'react-hook-form'
+import { CheckIcon, ChevronsUpDownIcon } from 'lucide-react'
+import { useState } from 'react'
+import { Controller, useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
 import { isApiError } from '@/api/client'
+import { useModelIds } from '@/api/keys'
 import { type Routing, useRouting, useSetRouting } from '@/api/routing'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -13,7 +16,16 @@ import {
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
 import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { InlineError } from './inline-error'
@@ -79,6 +91,7 @@ function RoutingForm({ routing }: { routing: Routing }) {
   const save = useSetRouting()
   const {
     register,
+    control,
     handleSubmit,
     setError,
     reset,
@@ -118,13 +131,17 @@ function RoutingForm({ routing }: { routing: Routing }) {
         {classes.map((c) => (
           <Field key={c} data-invalid={errors[c] ? true : undefined}>
             <FieldLabel htmlFor={`route-${c}`}>{s.rows[c].label}</FieldLabel>
-            <Input
-              id={`route-${c}`}
-              placeholder={s.modelPlaceholder}
-              autoComplete="off"
-              className="font-mono text-xs"
-              aria-invalid={errors[c] ? true : undefined}
-              {...register(c)}
+            <Controller
+              control={control}
+              name={c}
+              render={({ field }) => (
+                <ModelCombobox
+                  id={`route-${c}`}
+                  value={field.value}
+                  invalid={errors[c] ? true : undefined}
+                  onChange={field.onChange}
+                />
+              )}
             />
             <FieldDescription>{s.rows[c].hint}</FieldDescription>
             {errors[c] ? <FieldError errors={[errors[c]]} /> : null}
@@ -161,5 +178,86 @@ function RoutingForm({ routing }: { routing: Routing }) {
         </Button>
       </div>
     </form>
+  )
+}
+
+interface ModelComboboxProps {
+  id: string
+  value: string
+  invalid?: boolean
+  onChange: (v: string) => void
+}
+
+// ModelCombobox picks a model from the gateway list, clears the row, or accepts a
+// typed provider/model the list does not know yet; the form schema checks its shape.
+function ModelCombobox({ id, value, invalid, onChange }: ModelComboboxProps) {
+  const models = useModelIds()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const typed = query.trim()
+  const listed = models.data ?? []
+  const choose = (v: string) => {
+    onChange(v)
+    setOpen(false)
+    setQuery('')
+  }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          id={id}
+          type="button"
+          variant="outline"
+          role="combobox"
+          aria-expanded={open}
+          aria-invalid={invalid}
+          className="w-full justify-between font-mono text-xs font-normal"
+        >
+          <span className="truncate">{value === '' ? s.empty : value}</span>
+          <ChevronsUpDownIcon aria-hidden="true" className="opacity-50" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-(--radix-popover-trigger-width) p-0">
+        <Command>
+          <CommandInput
+            value={query}
+            onValueChange={setQuery}
+            placeholder={s.searchPlaceholder}
+          />
+          <CommandList>
+            <CommandEmpty>{s.noMatch}</CommandEmpty>
+            <CommandGroup>
+              <CommandItem value="__empty__" onSelect={() => choose('')}>
+                {s.empty}
+                {value === '' ? <CheckIcon className="ml-auto" /> : null}
+              </CommandItem>
+              {listed.map((m) => (
+                <CommandItem
+                  key={m}
+                  value={m}
+                  onSelect={() => choose(m)}
+                  className="font-mono text-xs"
+                >
+                  {m}
+                  {value === m ? <CheckIcon className="ml-auto" /> : null}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+            {typed !== '' && !listed.includes(typed) ? (
+              <CommandGroup forceMount>
+                <CommandItem
+                  forceMount
+                  value={`__typed__${typed}`}
+                  onSelect={() => choose(typed)}
+                  className="font-mono text-xs"
+                >
+                  {s.useTyped(typed)}
+                </CommandItem>
+              </CommandGroup>
+            ) : null}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
   )
 }
