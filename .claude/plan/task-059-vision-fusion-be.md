@@ -15,7 +15,7 @@ Request có ảnh gửi tới model không đọc được ảnh vẫn được 
 ## Acceptance criteria (verifiable)
 - [ ] Cấu hình `vision` ở `settings` (model mô tả, danh sách model đích không có vision hoặc cờ theo provider); `GET /api/vision`, `POST /api/vision` (`requireAdmin`), có trong `openapi.json`.
 - [ ] `vision.go` (mới): phát hiện khối ảnh (Anthropic `image`, OpenAI `image_url`); nếu model đích không có vision và đã cấu hình model mô tả, gọi model mô tả qua đường nội bộ có sẵn, thay mỗi ảnh bằng một khối văn bản mô tả.
-- [ ] Lỗi gọi model mô tả (hết hạn, 5xx) giữ nguyên request và log `vision.describe.fail`, không làm hỏng request chính.
+- [ ] Lỗi gọi model mô tả (hết hạn, 5xx) giữ nguyên request và log `proxy.vision.fail` (tên sự kiện theo mẫu `proxy.<miền>.<kết quả>`, đã ghi ở logging.md), không làm hỏng request chính.
 - [ ] Giới hạn số ảnh và kích thước mỗi lần; vượt giới hạn thì bỏ qua fusion và log.
 - [ ] Lời gọi model mô tả log vào và ra kèm `duration_ms`; không log nội dung ảnh hay mô tả.
 - [ ] Ma trận EP/BVA: không ảnh, một ảnh, đúng giới hạn, vượt giới hạn, ảnh trong `tool_result`, model đích có vision (không can thiệp).

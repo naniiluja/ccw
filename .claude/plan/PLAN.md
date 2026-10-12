@@ -37,3 +37,5 @@ Yêu cầu: làm bridge bền hơn, khớp hợp đồng của Claude Code, họ
 | 060 | Tab fallback và vision trên dashboard | fe | `pnpm -C fe lint && typecheck && test && build` | 057, 059 | in-review |
 | 062 | Giữ nguyên tiền tố prompt để Dia cache được (turn system giữa hội thoại đổi tại chỗ, log tiền tố) | translate + diabridge | `go test -race ./internal/translate/ ./internal/diabridge/`, golden Zen không đổi | 052 | in-review |
 | 061 | Đồng bộ spec và kiểm đầu cuối | spec + build nhúng | `bash scripts/ui-build.sh && bash scripts/check.sh` | 050, 051, 052, 054, 055, 057, 058, 059, 060, 062 | in-review |
+| 063 | Sửa các lỗi BE mà `/ccf:check` tìm ra (timing thành field, log `req_id`, test 050 bắt được hồi quy) | diabridge + httpapi | `go test -race -count=3 ./internal/diabridge/`, `go test -race ./internal/httpapi/ -run 'Park|Fallback|Vision|Routing|Failover'` | 050, 054, 056, 058, 059 | in-progress |
+| 064 | Sửa các lỗi FE mà `/ccf:check` tìm ra (bộ chọn model, `hasLoop`, nhãn tab, kiểm trình duyệt thật) | fe | `pnpm -C fe lint && typecheck && test && build` | 057, 060 | in-progress |
