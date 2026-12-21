@@ -82,7 +82,7 @@ var requestSnapshots = []struct {
 	},
 		`{"model":"gemini-3","reasoning_effort":"none","tools":[{"type":"function","function":{"name":"f"}}],"tool_choice":"required","messages":[{"role":"user","content":""}]}`,
 		`{"contents":[{"parts":[{"text":"..."}],"role":"user"}],"generationConfig":{"maxOutputTokens":4096,"thinkingConfig":{"includeThoughts":false,"thinkingLevel":"minimal"}},"toolConfig":{"functionCallingConfig":{"mode":"ANY"}},"tools":[{"functionDeclarations":[{"name":"f","parameters":{"properties":{"reason":{"type":"string"}},"required":["reason"],"type":"object"}}]}]}`},
-	{"HealAnthropic every repair", func(b []byte) ([]byte, bool, error) { o, ok := HealAnthropic(b); return o, ok, nil },
+	{"HealAnthropic every repair", func(b []byte) ([]byte, bool, error) { o, ok := HealAnthropic(b, false); return o, ok, nil },
 		`{"model":"m","thinking":{"type":"enabled","budget_tokens":2000},"messages":[
 		  {"role":"system","content":"x"},
 		  {"role":"user","content":"q"},

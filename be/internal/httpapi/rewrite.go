@@ -105,6 +105,12 @@ func (e *replyEditor) frame(f []byte) []byte {
 		}
 		f = nullUsage.ReplaceAll(f, nil)
 	}
+	// A Messages stream names its model in message_start alone. A "model" in a
+	// later event belongs to something else, such as safeguard_results, which
+	// Claude Code needs exactly as the upstream wrote it.
+	if bytes.HasPrefix(f, []byte("event:")) && !bytes.Contains(f, []byte(`message_start`)) {
+		return f
+	}
 	return e.setModel(f)
 }
 

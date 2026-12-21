@@ -789,7 +789,7 @@ func (a *api) buildUpstreamCall(fc *failoverCall, acc accountTry) (upstreamCall,
 		}
 		// Anthropic verifies a history that the other providers accept.
 		if client == translate.Anthropic && r.PathValue("path") == "messages" {
-			if healed, ok := translate.HealAnthropic(body); ok {
+			if healed, ok := translate.HealAnthropic(body, takesSystemTurns(acc.p)); ok {
 				c.send = healed
 			}
 		}
@@ -821,6 +821,12 @@ func (a *api) buildUpstreamCall(fc *failoverCall, acc accountTry) (upstreamCall,
 		fc.translated[want] = tb
 	}
 	return upstreamCall{path: wantPath, send: tb, to: client, via: want}, nil
+}
+
+// takesSystemTurns reports whether a provider is Anthropic's own API, which
+// reads a system turn in the middle of a conversation.
+func takesSystemTurns(p provider.Provider) bool {
+	return strings.HasPrefix(p.BaseURL, "https://api.anthropic.com/")
 }
 
 // filterFor applies a provider's own request rules, then the blacklist, which

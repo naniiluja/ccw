@@ -180,3 +180,29 @@ func TestV1RefusesADuplicateTopLevelModelKey(t *testing.T) {
 		t.Errorf("upstream calls = %q, want one call on on-model", f.calls)
 	}
 }
+
+func TestAMessagesStreamKeepsTheSafeguardFieldsAsTheyCame(t *testing.T) {
+	// Claude Code's auto mode reads safeguard_results and matches it by tool-use
+	// ID, so only message_start may change, and there only the model.
+	const rest = "event: content_block_start\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"Bash","input":{}}}` + "\n\n" +
+		"event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"safeguard_results":[{"model":"judge","tool_use_id":"toolu_9"}]}` + "\n\n"
+	url, got := echoUpstream(t, "event: message_start\n"+
+		`data: {"type":"message_start","message":{"id":"m1","model":"claude-opus-5-5","content":[]}}`+"\n\n"+rest)
+	h, _ := echoEnv(t, "claude", url)
+	const system = `{"role":"system","content":[],"output_config":{"effort":"low"}}`
+	rec := httptest.NewRecorder()
+	req := loopbackRequest("POST", "/v1/messages", strings.NewReader(
+		`{"model":"claude/claude-opus-5-5","max_tokens":9,"stream":true,"safeguards":{"x":1},"messages":[{"role":"user","content":"hi"},`+system+`]}`))
+	h.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"model":"claude/claude-opus-5-5"`) || !strings.HasSuffix(rec.Body.String(), rest) {
+		t.Errorf("got %d:\n%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(got(), `"safeguards":{"x":1}`) {
+		t.Errorf("the upstream did not get the safeguards field: %s", got())
+	}
+	if !strings.Contains(got(), system) {
+		t.Errorf("the upstream did not get the system turn as it came: %s", got())
+	}
+}

@@ -105,9 +105,13 @@ func healToolPairs(msgs []obj) []obj {
 //   - thinking on, in a tool loop whose last assistant turn does not open with
 //     a thinking block.
 //
+// keepSystem says the upstream takes a system turn after a user turn, which
+// api.anthropic.com does and other Messages endpoints refuse or ignore; see
+// foldSystemTurns.
+//
 // It returns the repaired body and true, or the body as it came and false when
 // there was nothing to repair.
-func HealAnthropic(body []byte) ([]byte, bool) {
+func HealAnthropic(body []byte, keepSystem bool) ([]byte, bool) {
 	in, err := decode(body)
 	if err != nil {
 		return body, false
@@ -116,7 +120,7 @@ func HealAnthropic(body []byte) ([]byte, bool) {
 	if !ok {
 		return body, false
 	}
-	raw, folded := foldSystemTurns(in, raw)
+	raw, folded := foldSystemTurns(in, raw, keepSystem)
 	msgs, changed := healTurns(raw)
 	changed = changed || folded
 	out, paired := pairToolResults(msgs)
@@ -159,7 +163,11 @@ func HealAnthropic(body []byte) ([]byte, bool) {
 // "x-anthropic-billing-header", first in the system prompt. api.anthropic.com
 // strips it positionally, so folding appends and never merges into it, and a
 // turn with no text of its own leaves that prompt exactly as it came.
-func foldSystemTurns(in obj, raw []any) ([]any, bool) {
+//
+// With keepSystem, a system turn that follows a user turn stays where it is.
+// Claude Code puts the effort of a turn in it (output_config), and the API binds
+// thinking to the exact history, so a rewritten turn can cost both.
+func foldSystemTurns(in obj, raw []any, keepSystem bool) ([]any, bool) {
 	var extra []any
 	kept := make([]any, 0, len(raw))
 	found := false
@@ -167,6 +175,10 @@ func foldSystemTurns(in obj, raw []any) ([]any, bool) {
 		m := asObj(r)
 		role := str(m["role"])
 		if role != "system" && role != "developer" {
+			kept = append(kept, r)
+			continue
+		}
+		if keepSystem && role == "system" && followsUser(kept) {
 			kept = append(kept, r)
 			continue
 		}
@@ -191,6 +203,16 @@ func foldSystemTurns(in obj, raw []any) ([]any, bool) {
 		delete(in, "system")
 	}
 	return kept, true
+}
+
+// followsUser reports whether the last turn is a user turn, or a system turn
+// kept after one.
+func followsUser(kept []any) bool {
+	if len(kept) == 0 {
+		return false
+	}
+	role := str(asObj(kept[len(kept)-1])["role"])
+	return role == "user" || role == "system"
 }
 
 // foldedPrompt appends the leading system turns to the prompt the request
@@ -243,8 +265,8 @@ func appendReminder(kept []any, blk obj) []any {
 	return append(kept, obj{"role": "user", "content": []any{blk}})
 }
 
-// healTurns drops turns that are neither user nor assistant and thinking
-// blocks with no signature, and merges adjacent user turns so that a
+// healTurns drops turns that are neither user, assistant nor a system turn
+// foldSystemTurns kept, and thinking blocks with no signature, and merges adjacent user turns so that a
 // tool_result split into a later turn still finds its tool_use. It reports
 // whether anything changed.
 func healTurns(raw []any) ([]obj, bool) {
@@ -253,7 +275,7 @@ func healTurns(raw []any) ([]obj, bool) {
 	for _, r := range raw {
 		m := asObj(r)
 		role := str(m["role"])
-		if role != "user" && role != "assistant" {
+		if role != "user" && role != "assistant" && role != "system" {
 			changed = true
 			continue
 		}
@@ -298,6 +320,10 @@ func pairToolResults(msgs []obj) ([]obj, bool) {
 	changed := false
 	var out []obj
 	for i, m := range msgs {
+		if str(m["role"]) == "system" {
+			out = append(out, m)
+			continue
+		}
 		if str(m["role"]) == "assistant" {
 			out = append(out, m)
 			if ids := toolUseIDs(m["content"]); len(ids) > 0 && (i+1 >= len(msgs) || str(msgs[i+1]["role"]) != "user") {
@@ -367,6 +393,9 @@ func pairUserTurn(m obj, pending []string) (obj, bool) {
 // refuses that, so this one request runs without thinking. It reports whether
 // it removed it.
 func dropStaleThinking(in obj, out []obj) bool {
+	for len(out) > 0 && str(out[len(out)-1]["role"]) == "system" {
+		out = out[:len(out)-1]
+	}
 	if t := str(asObj(in["thinking"])["type"]); t == "" || t == "disabled" || len(out) < 2 {
 		return false
 	}

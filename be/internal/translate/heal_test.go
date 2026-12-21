@@ -10,7 +10,7 @@ import (
 
 func heal(t *testing.T, body string) (map[string]any, bool) {
 	t.Helper()
-	out, changed := HealAnthropic([]byte(body))
+	out, changed := HealAnthropic([]byte(body), false)
 	if !changed {
 		if string(out) != body {
 			t.Fatalf("an untouched body must come back byte for byte:\n%s", out)
@@ -127,8 +127,8 @@ func TestAMidConversationSystemTurnKeepsThePriorPrefixByteForByte(t *testing.T) 
 		`{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"x","input":{}}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}`
 	pre := `{"model":"m","tools":[{"name":"x"}],"system":[{"type":"text","text":"base"}],"messages":[`
-	n, _ := HealAnthropic([]byte(pre + head + `]}`))
-	n1, _ := HealAnthropic([]byte(pre + head + `,{"role":"system","content":"late"}]}`))
+	n, _ := HealAnthropic([]byte(pre+head+`]}`), false)
+	n1, _ := HealAnthropic([]byte(pre+head+`,{"role":"system","content":"late"}]}`), false)
 	var a, b map[string]json.RawMessage
 	if json.Unmarshal(n, &a) != nil || json.Unmarshal(n1, &b) != nil {
 		t.Fatal("bad json")
@@ -308,5 +308,47 @@ func TestThinkingIsSwitchedOffWhenAToolLoopHasNoThinkingBlock(t *testing.T) {
 	}
 	if _, has := m["thinking"]; has {
 		t.Errorf("thinking left on: %s", j(m))
+	}
+}
+
+func TestASystemTurnAfterAUserTurnStaysForAnthropic(t *testing.T) {
+	// Claude Code 2.1.353 puts the effort of a turn on a system turn, which may
+	// have no content at all.
+	body := `{"model":"m","system":"base","messages":[
+	 {"role":"user","content":"hi"},
+	 {"role":"system","content":[],"output_config":{"effort":"medium"}},
+	 {"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"f","input":{}}]},
+	 {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},
+	 {"role":"system","content":"late"}]}`
+	if out, changed := HealAnthropic([]byte(body), true); changed || string(out) != body {
+		t.Errorf("a history Anthropic accepts was changed:\n%s", out)
+	}
+}
+
+func TestARepairKeepsTheSystemTurnsForAnthropic(t *testing.T) {
+	out, changed := HealAnthropic([]byte(`{"model":"m","thinking":{"type":"adaptive"},"messages":[
+	 {"role":"system","content":"lead"},
+	 {"role":"user","content":"hi"},
+	 {"role":"system","content":"mid","output_config":{"effort":"low"}},
+	 {"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":""},{"type":"tool_use","id":"t1","name":"f","input":{}}]},
+	 {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},
+	 {"role":"system","content":"late"}]}`), true)
+	if !changed {
+		t.Fatal("the unsigned thinking and the leading system turn need a repair")
+	}
+	m := mustJSON(t, out)
+	if m["thinking"] != nil {
+		t.Error("a tool loop that lost its thinking block must run without thinking, a system turn at the end or not")
+	}
+	var roles []string
+	for _, r := range m["messages"].([]any) {
+		roles = append(roles, r.(map[string]any)["role"].(string))
+	}
+	if want := []string{"user", "system", "assistant", "user", "system"}; !slices.Equal(roles, want) {
+		t.Fatalf("roles = %v, want %v", roles, want)
+	}
+	mid := m["messages"].([]any)[1].(map[string]any)
+	if effort := mid["output_config"].(map[string]any)["effort"]; effort != "low" {
+		t.Errorf("the turn's effort = %v, want low", effort)
 	}
 }
