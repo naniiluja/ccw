@@ -1,3 +1,27 @@
+## Origin: Ổn định dia bridge và ccw, tương thích harness Claude Code, định tuyến kiểu router
+Yêu cầu: làm bridge bền hơn, khớp hợp đồng của Claude Code, học claude-code-router (định tuyến theo loại request, fusion). Kế hoạch đã duyệt ở `~/.claude/plans/c-i-ti-n-gi-p-t-i-cozy-bubble.md`. Fusion nghĩa là chuỗi fallback model cộng vision. Cấu hình ở bảng `settings`, có route `requireAdmin` và tab dashboard.
+
+## Task backlog: ổn định và định tuyến (in execution order)
+| # | Slice | Layers | Gate (tests green) | Depends on | Status |
+|---|-------|--------|--------------------|-----------|--------|
+| 048 | Tách `assembleSSE` và sửa comment Bedrock | diabridge (refactor) | `go test -race -count=3 ./internal/diabridge/` | — | done |
+| 049 | Bridge bền: timeout, event error, ping keepalive | diabridge | `go test -race ./internal/diabridge/` | 048 | done |
+| 050 | Hủy theo context cho osascript và goroutine recover | diabridge | `go test -race -count=3 ./internal/diabridge/` | 049 | done |
+| 051 | Dia bỏ các field đi cặp với beta | diabridge compat | `go test -race ./internal/diabridge/` | — | done |
+| 052 | `HealAnthropic` giữ khối attribution đầu `system` | translate | `go test -race ./internal/translate/` | — | done |
+| 053 | Hợp nhất hai danh sách retry | upstream + httpapi (refactor) | `go test -race ./internal/upstream/ ./internal/httpapi/ -run 'Failover, V1, Retry'` | — | done |
+| 054 | Cooldown theo tài khoản cho 5xx và 529 | httpapi | `go test -race ./internal/httpapi/ -run 'Park, Failover'` | 053 | done |
+| 055 | Stream cụt báo bằng event error cho caller Anthropic | httpapi | `go test -race ./internal/httpapi/ -run 'Proxy, Stream, Failover'` | 054 | done |
+| 056 | Định tuyến theo loại request (backend) | store + httpapi + docs | `go test -race ./internal/httpapi/ -run 'Routing, AdminRoutes, OpenAPI'` | 053 | done |
+| 057 | Tab định tuyến trên dashboard | fe | `pnpm -C fe lint && typecheck && test && build` | 056 | accepted |
+| 058 | Chuỗi fallback model (backend) | store + httpapi | `go test -race ./internal/httpapi/ -run 'Fallback, Failover, AdminRoutes, OpenAPI'` | 056 | done |
+| 059 | Vision fusion (backend) | httpapi | `go test -race ./internal/httpapi/ -run 'Vision, AdminRoutes, OpenAPI'` | 058 | done |
+| 060 | Tab fallback và vision trên dashboard | fe | `pnpm -C fe lint && typecheck && test && build` | 057, 059 | accepted |
+| 062 | Giữ nguyên tiền tố prompt để Dia cache được (turn system giữa hội thoại đổi tại chỗ, log tiền tố) | translate + diabridge | `go test -race ./internal/translate/ ./internal/diabridge/`, golden Zen không đổi | 052 | done |
+| 061 | Đồng bộ spec và kiểm đầu cuối | spec + build nhúng | `bash scripts/ui-build.sh && bash scripts/check.sh` | 050, 051, 052, 054, 055, 057, 058, 059, 060, 062 | done |
+| 063 | Sửa các lỗi BE mà `/ccf:check` tìm ra (timing thành field, log `req_id`, test 050 bắt được hồi quy) | diabridge + httpapi | `go test -race -count=3 ./internal/diabridge/`, `go test -race ./internal/httpapi/ -run 'Park, Fallback, Vision, Routing, Failover'` | 050, 054, 056, 058, 059 | done |
+| 064 | Sửa các lỗi FE mà `/ccf:check` tìm ra (bộ chọn model, `hasLoop`, nhãn tab, kiểm trình duyệt thật) | fe | `pnpm -C fe lint && typecheck && test && build` | 057, 060 | accepted |
+
 ## Origin: Dashboard ccw, tách be/ và fe/
 
 Nguồn: `/Users/naniiluja/.claude/plans/chia-theo-fe-v-fizzy-oasis.md`. Mục tiêu: Go vào `be/`, giao diện vào `fe/`, SPA phục vụ dưới `/ui/` và nhúng vào binary. Kỷ luật test mức contract: bật cho 033, 034, 035; tắt cho các task còn lại. Task 032 chạy một mình (chạm mọi đường dẫn). 033 và 036 chạy cùng wave vì `be/` và `fe/` rời nhau. Ba task BE (033, 034, 035) cùng chạm `be/internal/httpapi/server.go` nên khác wave. Các trang FE 037 đến 043 và 045 chạy song song sau 036, 044 chạy sau 040, 041, 042 để dùng chung hook.
