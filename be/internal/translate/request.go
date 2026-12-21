@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -395,7 +396,7 @@ func AnthropicToOpenAI(body []byte) ([]byte, error) {
 	out["messages"] = healChatMessages(msgs)
 
 	copyScalarFields(in, out)
-	if ts := anthropicTools(list(in["tools"])); len(ts) > 0 {
+	if ts := anthropicTools(offeredTools(list(in["tools"]), list(in["messages"]))); len(ts) > 0 {
 		out["tools"] = ts
 	}
 	// A tool_choice with no function tool left (only server tools) would be
@@ -501,14 +502,22 @@ func anthropicToolResult(blk obj) (obj, []any) {
 	content := blk["content"]
 	var images []any
 	if l, ok := content.([]any); ok {
-		content = joinText(l)
+		text := make([]any, 0, len(l))
 		for _, p := range l {
-			if pb := asObj(p); str(pb["type"]) == "image" {
+			pb := asObj(p)
+			switch str(pb["type"]) {
+			case "image":
 				if u := imageURL(asObj(pb["source"])); u != "" {
 					images = append(images, obj{"type": "image_url", "image_url": obj{"url": u}})
 				}
+			case "tool_reference":
+				// What a tool search found. A chat provider has no such block,
+				// and an empty result would read as a search that found nothing.
+				p = obj{"type": "text", "text": "Loaded tool: " + str(pb["tool_name"])}
 			}
+			text = append(text, p)
 		}
+		content = joinText(text)
 	}
 	if e, _ := blk["is_error"].(bool); e {
 		content = "Error: " + str(content)
@@ -550,6 +559,33 @@ func copyScalarFields(in, out obj) {
 	if str(f["type"]) == "json_schema" && asObj(f["schema"]) != nil {
 		out["response_format"] = obj{"type": "json_schema", "json_schema": obj{"name": "response", "schema": f["schema"]}}
 	}
+}
+
+// offeredTools leaves out the tools marked defer_loading that nothing in the
+// history has loaded or called: Anthropic keeps those from the model too. One of
+// them is the placeholder Claude Code declares to keep tool search on.
+func offeredTools(tools, messages []any) []any {
+	loaded := map[string]bool{}
+	for _, m := range messages {
+		for _, b := range anthropicBlocks(asObj(m)["content"]) {
+			blk := asObj(b)
+			switch str(blk["type"]) {
+			case "tool_use":
+				loaded[str(blk["name"])] = true
+			case "tool_result":
+				for _, c := range list(blk["content"]) {
+					if ref := asObj(c); str(ref["type"]) == "tool_reference" {
+						loaded[str(ref["tool_name"])] = true
+					}
+				}
+			}
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(tools), func(t any) bool {
+		td := asObj(t)
+		deferred, _ := td["defer_loading"].(bool)
+		return deferred && !loaded[str(td["name"])]
+	})
 }
 
 // anthropicTools converts the tools of a Messages request to function tools.

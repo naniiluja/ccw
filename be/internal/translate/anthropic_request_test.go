@@ -147,3 +147,38 @@ func TestAToolResultImageDoesNotSeparateParallelResults(t *testing.T) {
 		t.Errorf("a result or the image was lost: %s", got)
 	}
 }
+
+// The tool search of Claude Code 2.1.353: the client runs ToolSearch, answers it
+// with tool_reference blocks and declares the found tools from then on.
+func TestAClientToolSearchReachesAChatProvider(t *testing.T) {
+	const tools = `"tools":[{"name":"ToolSearch","input_schema":{"type":"object"}},
+	 {"name":"WebFetch","input_schema":{"type":"object"},"defer_loading":true},
+	 {"name":"Used","input_schema":{"type":"object"},"defer_loading":true},
+	 {"name":"DeferredToolPlaceholder","input_schema":{"type":"object"},"defer_loading":true}]`
+	names := func(m map[string]any) string {
+		var out []string
+		for _, x := range m["tools"].([]any) {
+			out = append(out, x.(map[string]any)["function"].(map[string]any)["name"].(string))
+		}
+		return strings.Join(out, ",")
+	}
+
+	before := toOpenAI(t, `{"model":"m","max_tokens":9,`+tools+`,"messages":[{"role":"user","content":"hi"}]}`)
+	if got := names(before); got != "ToolSearch" {
+		t.Errorf("tools before a search = %s, want ToolSearch alone", got)
+	}
+
+	after := toOpenAI(t, `{"model":"m","max_tokens":9,`+tools+`,"messages":[
+	 {"role":"user","content":"hi"},
+	 {"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"ToolSearch","input":{}},{"type":"tool_use","id":"t2","name":"Used","input":{}}]},
+	 {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"tool_reference","tool_name":"WebFetch"}]},{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}]}`)
+	if got := names(after); got != "ToolSearch,WebFetch,Used" {
+		t.Errorf("tools after a search = %s, want the found and the called tool, without the placeholder", got)
+	}
+	for _, x := range after["messages"].([]any) {
+		m := x.(map[string]any)
+		if m["tool_call_id"] == "t1" && m["content"] != "Loaded tool: WebFetch" {
+			t.Errorf("the search result reads %q", m["content"])
+		}
+	}
+}
