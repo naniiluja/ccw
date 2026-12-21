@@ -24,7 +24,6 @@ package diabridge
 
 import (
 	"encoding/json"
-	"io"
 	"strings"
 )
 
@@ -59,16 +58,31 @@ var diaTools = map[string]string{
 	// which is the subagent tool and does something else entirely.
 	"taskcreate": "TaskCreate", "taskget": "TaskGet",
 	"tasklist": "TaskList", "taskupdate": "TaskUpdate",
+	"askuserquestion": "AskUserQuestion",
 
+	// Web tools have no counterpart: the gateway refuses WebSearch and WebFetch
+	// by name. They are client tools, though. Claude Code runs WebSearch itself
+	// through a second request that declares Anthropic's hosted search, which
+	// ccw's /v1 answers through Antigravity like it does for every provider, and
+	// WebFetch fetches locally. So they only need a name the gateway accepts:
+	// see spareSlots.
+}
+
+// diaFallbacks stand in for tools that have no equivalent on the gateway. The
+// caller's schema and description go along under the borrowed name, so the
+// model still calls the caller's own tool; the reply is renamed back. They are
+// placed last, so a name one of them wants goes to a real tool first: Claude
+// Code declares LSP before Grep and CronCreate before TodoWrite.
+var diaFallbacks = map[string]string{
 	// Claude Code's own names the gateway refuses, each mapped to the tool that
 	// does the same job. Measured against Dia 1.51.1's gateway: MultiEdit, LS,
 	// NotebookRead, NotebookEdit, TaskOutput, BashOutput, TaskStop, KillShell,
 	// SendMessage, ListAgents, ScheduleWakeup, ReportFindings, EnterPlanMode,
 	// ExitPlanMode, EnterWorktree, ExitWorktree, CronCreate, CronList, CronDelete,
 	// ToolSearch, Workflow, Monitor, LSP, SlashCommand, PushNotification,
-	// SendFeedback, EndConversation and the two MCP resource tools are all
-	// rejected, so a client asking for them gets the closest tool instead of a
-	// silent drop. Asking is better than not having the capability at all: the
+	// SendFeedback and EndConversation are all rejected, so a client asking for
+	// them gets the closest tool instead of a silent drop. The two MCP resource
+	// tools are rejected too and travel with the MCP tools: see mcpslot.go. Asking is better than not having the capability at all: the
 	// model reads the description of what it actually got.
 	"multiedit": "Edit", "notebookread": "Read", "notebookedit": "Edit",
 	"taskoutput": "Read", "bashoutput": "Read",
@@ -80,16 +94,7 @@ var diaTools = map[string]string{
 	"croncreate": "TodoWrite", "cronlist": "TodoWrite", "crondelete": "TodoWrite",
 	"toolsearch": "Skill", "workflow": "Task", "monitor": "Bash", "lsp": "Grep",
 	"slashcommand": "Skill", "pushnotification": "Bash", "sendfeedback": "Bash",
-	"endconversation":      "Bash",
-	"listmcpresourcestool": "Read", "readmcpresourcetool": "Read",
-	"askuserquestion": "AskUserQuestion",
-
-	// Web tools have no counterpart: the gateway refuses WebSearch and WebFetch
-	// by name. They are client tools, though. Claude Code runs WebSearch itself
-	// through a second request that declares Anthropic's hosted search, which
-	// ccw's /v1 answers through Antigravity like it does for every provider, and
-	// WebFetch fetches locally. So they only need a name the gateway accepts:
-	// see spareSlots.
+	"endconversation": "Bash",
 }
 
 // canonicalDiaTools are the exact Claude Code spellings the gateway accepts.
@@ -119,7 +124,7 @@ var spareSlots = []string{"Glob", "Grep", "TodoWrite", "Task", "Skill", "AskUser
 // Renaming tools also renames the tool_use blocks that come back inside
 // messages, and the tool_choice that selects one, so a name the caller used
 // still refers to the same tool.
-func applyCompat(body map[string]any) map[string]string {
+func applyCompat(body map[string]any) toolRenames {
 	renamed := renameTools(body)
 	choice, hasChoice := body["tool_choice"].(map[string]any)
 	if _, hasTools := body["tools"]; !hasTools {
@@ -128,7 +133,7 @@ func applyCompat(body map[string]any) map[string]string {
 		delete(body, "tool_choice")
 	} else if hasChoice {
 		name, _ := choice["name"].(string)
-		if target := renamed[name]; target == "" {
+		if target := renamed.names[name]; target == "" {
 			// The pinned tool lost a name collision, so it is not in the request
 			// any more. Any tool is a closer answer than a name the gateway will
 			// reject.
@@ -140,6 +145,7 @@ func applyCompat(body map[string]any) map[string]string {
 	adaptThinking(body)
 	stripBetaFields(body)
 	stripAttribution(body)
+	addCacheBreakpoints(body)
 	return renamed
 }
 
@@ -225,15 +231,16 @@ func stripBetaFields(body map[string]any) {
 // and KillBash all have to become the shell tool Dia accepts. Sending those as
 // three tools named Bash is refused outright with "tools: Tool names must be
 // unique", which ends the handler turn, so only the first of a colliding group
-// is sent. The gateway tolerates a tool_use block in the history that names a
-// tool the request no longer declares, so the dropped tools keep working as
+// is sent. Which one is first goes by rank (toolRank), then by declaration
+// order: a tool that is what a whitelisted name stands for claims it before a
+// tool that only borrows it, so a stand-in declared earlier cannot take a real
+// tool's name. The gateway tolerates a tool_use block in the history that names
+// a tool the request no longer declares, so the dropped tools keep working as
 // past turns instead of breaking the whole conversation.
-func renameTools(body map[string]any) map[string]string {
+func renameTools(body map[string]any) toolRenames {
 	tools, _ := body["tools"].([]any)
-	mapping := make(map[string]string, len(tools))
-	kept := make([]any, 0, len(tools))
-	taken := make(map[string]string, len(tools))
-	var slotted []map[string]any
+	set := newToolSet(len(tools))
+	var ranked [rankCount][]map[string]any
 	for _, entry := range tools {
 		t, ok := entry.(map[string]any)
 		if !ok {
@@ -243,51 +250,119 @@ func renameTools(body map[string]any) map[string]string {
 		if !ok || name == "" {
 			continue
 		}
-		target, ok := diaToolName(name)
-		if !ok {
-			if slotTools[normalizedToolName(name)] {
-				slotted = append(slotted, t)
-			}
-			continue
+		if rank, ok := toolRank(name); ok {
+			ranked[rank] = append(ranked[rank], t)
 		}
-		if _, alreadySent := taken[target]; alreadySent {
-			// The target is already in this request under the caller's earlier
-			// name, which is the one the reply will be read back with.
-			mapping[name] = ""
-			continue
-		}
-		taken[target] = name
-		t["name"] = target
-		for _, field := range droppedToolFields {
-			delete(t, field)
-		}
-		mapping[name] = target
-		kept = append(kept, t)
 	}
-	// Slot tools go last, so a real Glob or Grep the client declared keeps its
-	// own name and only an unused one is borrowed.
-	for _, t := range slotted {
-		name := t["name"].(string)
-		slot := freeSlot(taken)
-		if slot == "" {
-			break
-		}
-		taken[slot] = name
-		t["name"] = slot
-		for _, field := range droppedToolFields {
-			delete(t, field)
-		}
-		mapping[name] = slot
-		kept = append(kept, t)
+	for _, t := range append(ranked[rankCanonical], ranked[rankAlias]...) {
+		target, _ := diaToolName(t["name"].(string))
+		set.claim(t, target)
 	}
-	if len(kept) == 0 {
+	// Slot tools come after every tool with a name of its own, so a real Glob
+	// or Grep the client declared keeps it and only an unused one is borrowed.
+	for _, t := range ranked[rankSlot] {
+		set.claim(t, freeSlot(set.taken))
+	}
+	dispatcher := ""
+	if len(ranked[rankMCP]) > 0 {
+		if slot := freeSlot(set.taken); slot != "" {
+			dispatcher = slot
+			set.taken[slot] = slot
+			set.kept = append(set.kept, dispatcherTool(slot, ranked[rankMCP]))
+		}
+	}
+	for _, t := range ranked[rankFallback] {
+		set.claim(t, diaFallbacks[normalizedToolName(t["name"].(string))])
+	}
+	if len(set.kept) == 0 {
 		delete(body, "tools")
-		mapping = map[string]string{}
-	} else {
-		body["tools"] = kept
+		return toolRenames{names: map[string]string{}}
 	}
-	rewriteMessageToolNames(body, mapping)
-	return mapping
+	body["tools"] = set.kept
+	rewriteMessageToolNames(body, set.names)
+	if dispatcher != "" {
+		wrapMCPHistory(body, dispatcher)
+	}
+	return toolRenames{names: set.names, dispatcher: dispatcher}
+}
+
+// toolRenames records how applyCompat renamed a request's tools, so the reply
+// can be put back into the caller's spelling.
+type toolRenames struct {
+	// names maps a caller's tool name to the Dia name it was sent under, or to
+	// "" for a tool that lost a name collision and was not sent.
+	names map[string]string
+	// dispatcher is the whitelisted name that carries every MCP tool, or ""
+	// when the request had none or no spare name was left for them.
+	dispatcher string
+}
+
+// Tool ranks, in the order they claim whitelisted names. A tool that is what a
+// name stands for goes before one that only borrows it.
+const (
+	rankCanonical = iota
+	rankAlias
+	rankSlot
+	rankMCP
+	rankFallback
+	rankCount
+)
+
+// toolRank reports which rank a caller's tool claims its name in, and false
+// for a tool the gateway can carry under no name at all.
+func toolRank(name string) (int, bool) {
+	n := normalizedToolName(name)
+	switch {
+	case canonicalDiaTools[name]:
+		return rankCanonical, true
+	case diaTools[n] != "":
+		return rankAlias, true
+	case slotTools[n]:
+		return rankSlot, true
+	case isMCPTool(name):
+		return rankMCP, true
+	case diaFallbacks[n] != "":
+		return rankFallback, true
+	}
+	return 0, false
+}
+
+// toolSet collects the tools a request is sent with and the names they took.
+type toolSet struct {
+	kept  []any
+	taken map[string]string
+	names map[string]string
+}
+
+// newToolSet returns an empty set sized for n caller tools.
+func newToolSet(n int) *toolSet {
+	return &toolSet{
+		kept:  make([]any, 0, n),
+		taken: make(map[string]string, n),
+		names: make(map[string]string, n),
+	}
+}
+
+// claim sends a caller tool under target. A target already taken leaves the
+// tool out: the gateway refuses two tools with one name ("tools: Tool names
+// must be unique"), and the tool that claimed it first is the one the reply is
+// read back as. An empty target means no name was left, so the tool is dropped.
+func (s *toolSet) claim(t map[string]any, target string) {
+	if target == "" {
+		return
+	}
+	name := t["name"].(string)
+	if _, used := s.taken[target]; used {
+		s.names[name] = ""
+		return
+	}
+	s.taken[target] = name
+	t["name"] = target
+	for _, field := range droppedToolFields {
+		delete(t, field)
+	}
+	s.names[name] = target
+	s.kept = append(s.kept, t)
 }
 
 // freeSlot returns the first spare whitelisted name the request has not used,
@@ -299,61 +374,6 @@ func freeSlot(taken map[string]string) string {
 		}
 	}
 	return ""
-}
-
-// restoredBody rewrites the tool names in a Dia SSE stream while passing every
-// other byte through in order, so a streaming reply keeps its exact event
-// framing and only the names the caller recognises are changed.
-type restoredBody struct {
-	body    io.Reader
-	reverse map[string]string
-	// pending holds a rewritten data line that was longer than the space left
-	// in the previous read, so it is returned by the next one.
-	pending []byte
-}
-
-// Read returns the upstream stream with tool_use names put back into the
-// caller's spelling. A read either drains what fits into p or returns a whole
-// rewritten line, whichever comes first, so a name is never split across two
-// reads.
-func (r *restoredBody) Read(p []byte) (int, error) {
-	if len(r.pending) > 0 {
-		n := copy(p, r.pending)
-		r.pending = r.pending[n:]
-		return n, nil
-	}
-	chunk := make([]byte, len(p))
-	n, err := r.body.Read(chunk)
-	if n == 0 {
-		return 0, err
-	}
-	// Only whole lines are rewritten; a partial trailing line waits for the
-	// rest of itself rather than being emitted split.
-	text := string(chunk[:n])
-	lines := strings.Split(text, "\n")
-	out := make([]byte, 0, len(text)+64)
-	for i, line := range lines {
-		// The last piece is either an incomplete line or empty.
-		last := i == len(lines)-1
-		rewritten := line
-		if !last {
-			rewritten = restoreStreamName(line, r.reverse)
-		} else if line != "" {
-			r.pending = []byte("\n" + restoreStreamName(line, r.reverse) + "\n")
-		}
-		out = append(out, rewritten...)
-		if !last {
-			out = append(out, '\n')
-		}
-	}
-	written := copy(p, out)
-	if written < len(out) {
-		r.pending = append(out[written:], r.pending...)
-	}
-	if err != nil && written == len(out) {
-		return written, err
-	}
-	return written, nil
 }
 
 // diaToolName reports the Claude Code tool a caller's tool becomes, and whether

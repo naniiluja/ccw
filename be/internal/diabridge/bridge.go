@@ -71,7 +71,8 @@ const maxErrBody = 1 << 20
 const (
 	// defaultHeaderTimeout bounds the wait for the handler's headers; a silent
 	// handler is a dead turn and the caller is answered 503 to fail over.
-	defaultHeaderTimeout = 30 * time.Second
+	// 90 seconds accommodates large-context prompt processing on Vertex AI.
+	defaultHeaderTimeout = 90 * time.Second
 	// defaultFirstByteTimeout bounds the wait for the first body byte after a
 	// 200; the model may think long and pings keep the stream alive meanwhile.
 	defaultFirstByteTimeout = 2 * time.Minute
@@ -306,7 +307,7 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 		parsed["anthropic_version"] = "vertex-2023-10-16"
 	}
 	b.logPrefix(model, attribution, parsed)
-	reverse := reverseMapping(renamed)
+	reverse := newToolReplies(renamed)
 
 	isStream, _ := parsed["stream"].(bool)
 	// Dia's Vertex gateway only serves streamRawPredict; non-streaming callers
@@ -351,6 +352,16 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
+	// If the handler returned 502 (e.g. "LLM proxy IPC error: Handler completed"),
+	// the handler process failed. Returning 503 instead of 502 tells ccw this
+	// upstream is temporarily unavailable so failover/retry can handle it,
+	// rather than treating it as a non-retryable 502.
+	if resp.StatusCode == http.StatusBadGateway {
+		slog.Warn("diabridge.handler.bad_gateway", "model", model)
+		writeErr(w, http.StatusServiceUnavailable, noHandlerMsg)
+		return
+	}
+
 	if isStream {
 		relayStream(r.Context(), w, resp, reverse, b.timing)
 		return
@@ -374,13 +385,13 @@ func (b *Bridge) messages(w http.ResponseWriter, r *http.Request) {
 // Headers are already sent once the stream starts, so a failure after that
 // point can only be reported inside the stream: a cut, or a handler that never
 // starts, ends with the Anthropic error event a client reads as a dropped turn.
-func relayStream(ctx context.Context, w http.ResponseWriter, resp *http.Response, reverse map[string]string, tm timings) {
+func relayStream(ctx context.Context, w http.ResponseWriter, resp *http.Response, reverse *toolReplies, tm timings) {
 	copyHeader(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 	flush := writerFlusher{w}
 	src := io.Reader(resp.Body)
-	if len(reverse) > 0 {
-		src = &restoredBody{body: resp.Body, reverse: reverse}
+	if reverse.active() {
+		src = newReplyStream(resp.Body, reverse)
 	}
 	got, ok := awaitFirstChunk(ctx, w, src, resp, tm)
 	if !ok {
@@ -548,7 +559,7 @@ func newSSEAssembly() *sseAssembly {
 
 // assembleSSE reads Anthropic SSE events from an HTTP response and packages
 // them into a non-streaming Anthropic Messages response.
-func assembleSSE(resp *http.Response, reverse map[string]string) ([]byte, int, error) {
+func assembleSSE(resp *http.Response, reverse *toolReplies) ([]byte, int, error) {
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
 		return raw, resp.StatusCode, nil
@@ -648,7 +659,7 @@ func writeDelta(blk *sseBlock, delta sseDelta) {
 
 // content turns the blocks collected so far into the reply's content array,
 // leaving out an index the stream never filled.
-func (a *sseAssembly) content(reverse map[string]string) []map[string]any {
+func (a *sseAssembly) content(reverse *toolReplies) []map[string]any {
 	content := make([]map[string]any, 0, len(a.blocks))
 	for _, blk := range a.blocks {
 		if blk == nil {
@@ -667,7 +678,7 @@ func (a *sseAssembly) content(reverse map[string]string) []map[string]any {
 // false for a block that has nothing to show, so a text block the model opened
 // and never wrote does not become an empty entry the caller would read as
 // content.
-func contentItem(blk *sseBlock, index int, reverse map[string]string) (map[string]any, bool) {
+func contentItem(blk *sseBlock, index int, reverse *toolReplies) (map[string]any, bool) {
 	switch blk.kind {
 	case "thinking":
 		item := map[string]any{"type": "thinking", "thinking": blk.thinking.String()}
@@ -676,10 +687,6 @@ func contentItem(blk *sseBlock, index int, reverse map[string]string) (map[strin
 		}
 		return item, true
 	case "tool_use":
-		name := blk.toolName
-		if original, ok := reverse[name]; ok {
-			name = original
-		}
 		// An upstream that stops mid-tool would leave invalid JSON, so a
 		// block that never completed becomes an empty object rather than a
 		// parse error the caller cannot act on.
@@ -687,6 +694,7 @@ func contentItem(blk *sseBlock, index int, reverse map[string]string) (map[strin
 		if len(input) == 0 || !json.Valid(input) {
 			input = json.RawMessage("{}")
 		}
+		name, input := reverse.restore(blk.toolName, input)
 		return map[string]any{
 			"type":  "tool_use",
 			"id":    toolUseID(blk.toolName, index),
@@ -705,7 +713,7 @@ func contentItem(blk *sseBlock, index int, reverse map[string]string) (map[strin
 
 // message packages everything the stream said into one non-streaming Messages
 // reply.
-func (a *sseAssembly) message(reverse map[string]string) map[string]any {
+func (a *sseAssembly) message(reverse *toolReplies) map[string]any {
 	return map[string]any{
 		"id":          a.msgID,
 		"type":        "message",
@@ -864,7 +872,7 @@ func (b *Bridge) logPrefix(model, attribution string, req map[string]any) {
 	digests := make([]string, len(blocks))
 	points, ttl1h := 0, 0
 	for i, blk := range blocks {
-		digests[i] = digest(blk)
+		digests[i] = blockDigest(blk)
 		bm, _ := blk.(map[string]any)
 		if cc, ok := bm["cache_control"].(map[string]any); ok {
 			points++
@@ -973,25 +981,4 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 // writeErr answers with a JSON error body.
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
-}
-
-// diaModels are the models Dia's gateway serves on every hop of a turn, each
-// measured by switching to it after another model had already run.
-//
-// claude-sonnet-5-5 is deliberately absent. Dia's handler builds exactly one
-// gateway per turn and it is a Vertex one, and Vertex answers 400 "not
-// whitelisted for use-case [dia-browser]" for that one name. Offering it would
-// mean a model that answers most turns and then fails the moment a session
-// changes model.
-var diaModels = []string{
-	"claude-opus-5-5",
-	"claude-opus-5",
-	"claude-opus-4-8",
-	"claude-sonnet-5",
-	"claude-opus-4-6",
-}
-
-// isSupportedDiaModel reports whether model is whitelisted by Dia's Vertex backend.
-func isSupportedDiaModel(m string) bool {
-	return slices.Contains(diaModels, m)
 }

@@ -410,6 +410,28 @@ func TestBridgeHandsTheStatusTheHandlerChose(t *testing.T) {
 	}
 }
 
+func TestHandlerBadGatewayBecomesUnavailableForFailover(t *testing.T) {
+	// When Dia's handler process fails mid-turn (e.g. LLM proxy IPC error:
+	// Handler completed), it returns 502 Bad Gateway. ccw does not retry 502,
+	// so the bridge translates it to 503 so ccw can retry or failover.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":"LLM proxy IPC error","details":"Error: Handler completed"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	b := startBridge(t)
+	writeGateway(t, portOf(t, srv.URL), "sk-test")
+
+	resp, raw := postBack(t, b, `{"model":"claude-opus-4-8"}`)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", resp.StatusCode)
+	}
+	if !strings.Contains(raw, noHandlerMsg) {
+		t.Errorf("body = %s, want %q", raw, noHandlerMsg)
+	}
+}
+
 func TestBridgeSaysTheTurnIsOverWhenTheHandlerIsGone(t *testing.T) {
 	// The port is still on file but nothing is listening: Dia's handler built a
 	// gateway for one chat turn and exited with it. A stale file must read as
@@ -668,7 +690,8 @@ func TestStartDefaultsEmptyAddressesToTheKnownPorts(t *testing.T) {
 
 func TestBridgePassesTheBodyThroughUntouched(t *testing.T) {
 	// ccw sends Anthropic Messages JSON; the bridge must not reshape it, and the
-	// handler must see the bytes ccw wrote.
+	// handler must see the bytes ccw wrote. The body carries its own cache marker,
+	// because an unmarked conversation gets one added (cachepoints.go).
 	var seen string
 	b := startBridge(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -683,7 +706,7 @@ func TestBridgePassesTheBodyThroughUntouched(t *testing.T) {
 	defer srv.Close()
 	writeGateway(t, portOf(t, srv.URL), "sk-test")
 
-	body := `{"anthropic_version":"vertex-2023-10-16","max_tokens":16,"messages":[{"content":"hi","role":"user"}],"model":"claude-opus-4-8","stream":true}`
+	body := `{"anthropic_version":"vertex-2023-10-16","max_tokens":16,"messages":[{"content":[{"cache_control":{"type":"ephemeral"},"text":"hi","type":"text"}],"role":"user"}],"model":"claude-opus-4-8","stream":true}`
 	if resp, raw := postBack(t, b, body); resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, body %s", resp.StatusCode, raw)
 	}
@@ -1158,7 +1181,7 @@ func TestThePrefixLogSaysWhereTwoRequestsDiverge(t *testing.T) {
 		}
 	}
 	first := logs[0]
-	if first["tools_count"] != 1.0 || first["messages"] != 2.0 || first["cache_points"] != 2.0 || first["ttl_1h_points"] != 1.0 {
+	if first["tools_count"] != 1.0 || first["messages"] != 2.0 || first["cache_points"] != 3.0 || first["ttl_1h_points"] != 1.0 {
 		t.Errorf("counts = %v", first)
 	}
 	for _, k := range []string{"tools_sha", "system_sha", "attribution_sha", "thinking_sha"} {

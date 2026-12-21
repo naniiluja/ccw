@@ -56,7 +56,7 @@ func TestBridgeSendsARequestWithoutSearchUntouched(t *testing.T) {
 	if !bytesContain(sent, []byte(`"name":"Read"`)) {
 		t.Error("the tools a request did declare were dropped")
 	}
-	if _, ok := renamed["Read"]; !ok {
+	if _, ok := renamed.names["Read"]; !ok {
 		t.Error("a tool the gateway accepts lost its mapping")
 	}
 }

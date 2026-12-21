@@ -22,17 +22,17 @@ import (
 // provider whose model cannot search on its own, so it runs the same one here
 // and hands the model the results, through the same service rather than a
 // second implementation.
-func (b *Bridge) prepare(ctx context.Context, body []byte) ([]byte, map[string]string) {
+func (b *Bridge) prepare(ctx context.Context, body []byte) ([]byte, toolRenames) {
 	body = b.runSearch(ctx, body)
 
 	var parsed map[string]any
 	if json.Unmarshal(body, &parsed) != nil {
-		return body, map[string]string{}
+		return body, toolRenames{}
 	}
 	renamed := applyCompat(parsed)
 	out, err := json.Marshal(parsed)
 	if err != nil {
-		return body, map[string]string{}
+		return body, toolRenames{}
 	}
 	return out, renamed
 }
