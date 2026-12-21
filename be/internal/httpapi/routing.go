@@ -106,8 +106,6 @@ func classify(h http.Header, body []byte, threshold int64) string {
 		return ""
 	}
 	switch {
-	case b.Thinking != nil && (b.Thinking.Type == "enabled" || b.Thinking.Type == "adaptive"):
-		return classThink
 	case translate.EstimateTokens(body) > threshold:
 		return classLongContext
 	case websearch.Hosted(body):
@@ -118,7 +116,24 @@ func classify(h http.Header, body []byte, threshold int64) string {
 			return classImage
 		}
 	}
+	if b.Thinking != nil && asksToThink(b.Thinking.Type, effortOf(body)) {
+		return classThink
+	}
 	return ""
+}
+
+// asksToThink reports whether a request wants more thinking than usual. A fixed
+// budget is a choice the caller made. Adaptive thinking is not: Claude Code sends
+// it with every turn, so there the effort decides, and a request that names no
+// effort runs at the API's own default, which is high.
+func asksToThink(kind, effort string) bool {
+	switch kind {
+	case "enabled":
+		return true
+	case "adaptive":
+		return effort != "low" && effort != "medium"
+	}
+	return false
 }
 
 // hasImage reports whether a message's content holds an image block, in the

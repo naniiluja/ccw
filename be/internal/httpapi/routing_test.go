@@ -42,6 +42,11 @@ func TestRoutingClassifiesARequest(t *testing.T) {
 	thinkingAndImage := `{"model":"m","thinking":{"type":"enabled","budget_tokens":2000},"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}`
 	searchAndImage := `{"model":"m","tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}`
 
+	thinkingAndSearch := `{"model":"m","thinking":{"type":"adaptive"},"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"hi"}]}`
+	adaptiveAt := func(effort string) string {
+		return `{"model":"m","thinking":{"type":"adaptive"},"output_config":{"effort":"` + effort + `"},"messages":[{"role":"user","content":"hi"}]}`
+	}
+
 	cases := []struct {
 		name, header, body string
 		want               string
@@ -58,7 +63,12 @@ func TestRoutingClassifiesARequest(t *testing.T) {
 		{"thinking enabled", "", thinking, classThink},
 		{"thinking adaptive", "", adaptive, classThink},
 		{"thinking disabled is no class", "", thinkingOff, ""},
-		{"thinking wins over an image", "", thinkingAndImage, classThink},
+		{"adaptive at medium effort is no class", "main", adaptiveAt("medium"), ""},
+		{"adaptive at low effort is no class", "", adaptiveAt("low"), ""},
+		{"adaptive at high effort", "", adaptiveAt("high"), classThink},
+		{"adaptive at xhigh effort", "", adaptiveAt("xhigh"), classThink},
+		{"an image wins over thinking", "", thinkingAndImage, classImage},
+		{"web search wins over thinking", "", thinkingAndSearch, classWebSearch},
 		{"web search tool", "", search, classWebSearch},
 		{"web search wins over an image", "", searchAndImage, classWebSearch},
 		{"image block", "", image, classImage},

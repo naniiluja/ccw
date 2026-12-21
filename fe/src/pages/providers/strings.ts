@@ -75,7 +75,7 @@ export const routingStrings = {
   failed: 'Không lưu được cấu hình định tuyến. Thử lại sau.',
   rows: {
     background: { label: 'Nền', hint: 'Việc nền như đặt tên hội thoại, tóm tắt.' },
-    think: { label: 'Suy nghĩ', hint: 'Request bật chế độ suy nghĩ.' },
+    think: { label: 'Suy nghĩ', hint: 'Request đặt ngân sách suy nghĩ, hoặc effort từ high trở lên.' },
     longContext: { label: 'Ngữ cảnh dài', hint: 'Request vượt ngưỡng ngữ cảnh dài.' },
     webSearch: { label: 'Tìm web', hint: 'Request có tool tìm kiếm web.' },
     image: { label: 'Ảnh', hint: 'Request có ảnh đính kèm.' },
