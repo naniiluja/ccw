@@ -1,14 +1,14 @@
 # Implementation Plan — ccw
 
-> **Execution rule: VERTICAL SLICES, RUN IN WAVES.** `/ccf:cook` runs tasks with no link between them (no `Depends on`, no shared file, no shared hotspot) at the same time, each in its own worktree.
+> **Execution rule: VERTICAL SLICES, CODED IN THE MAIN SESSION.** Tasks are coded one after another, in `Depends on` order. Agents only analyse and trace bugs.
 > Each task is a thin tracer-bullet that crosses all the layers it touches (DB + service + UI), NOT a horizontal "all-DB-then-all-API" phase, so integration is proven early.
-> A task starts only after every task in its `Depends on` is coded and merged. The gates of all tasks run together, once, after the last wave (`git-workflow.md`, "Build và test một lần").
+> A task starts only after every task in its `Depends on` is coded. The gates of all tasks run together, once, after the last task (`git-workflow.md`, "Build và test một lần").
 > The `in-progress`/`in-review` status is read by the session-start hook to re-load context after compact, keep status up to date.
 
 ## Milestones
 - M2: tách repo thành `be/` và `fe/`, dựng dashboard cho toàn bộ chức năng của ccw bằng shadcn và Origin UI (không chế component), phục vụ dưới `/ui/` từ binary Go.
 
-> Status: `todo` / `in-progress` / `in-review` / `done` / `blocked`. Lifecycle: `todo → in-progress → in-review → done`. A task becomes `in-review` once its code+test are complete and merged (by `/ccf:cook`, or implemented directly in the session); only `/ccf:updatespec` writes `done` after `/ccf:check` passes.
+> Status: `todo` / `in-progress` / `in-review` / `done` / `blocked`. Lifecycle: `todo → in-progress → in-review → done`. A task becomes `in-review` once its code+test are complete and merged (in the main session); only `/ccf:updatespec` writes `done` after `/ccf:check` passes.
 > Write the status as a **bare word**, no `**bold**` around it. Emphasis carries no information and the status is matched as a whole word.
 > Per-task detail in `task-NNN-*.md`.
 

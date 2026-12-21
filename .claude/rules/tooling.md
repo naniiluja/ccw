@@ -10,13 +10,13 @@ Danh mục công cụ của dự án kèm **khi nào dùng**, để agent ở ph
 
 ## Skills
 - **ccf:plan**: lên kế hoạch một tính năng thành các vertical slice. **Dùng khi:** bắt đầu tính năng mới, ở plan mode.
-- **ccf:cook**: chạy backlog theo wave song song, mỗi task một worktree. **Dùng khi:** có nhiều task độc lập trong `.claude/plan/`.
+- **ccf:cook**: **không dùng**, vì nó giao việc viết code cho agent. Backlog trong `.claude/plan/` được code lần lượt ở phiên chính theo `Depends on`; người dùng nói "cook" nghĩa là làm như vậy.
 - **ccf:check**: review độc lập theo spec. **Dùng khi:** task chuyển `in-review`.
 - **ccf:updatespec**: làm mới spec và memory. **Dùng khi:** cuối phiên có bài học hoặc công cụ mới.
 - **claude-api**: tham chiếu Anthropic SDK và tham số API. **Dùng khi:** sửa code dịch Anthropic Messages, tool use, thinking block trong `internal/translate`.
 
 ## Subagents (CCF)
-Mọi subagent CCF **chỉ đọc**: khám phá, review, tìm best practice, không viết code. Code được viết hoặc trực tiếp trong phiên chính (một task sau `/ccf:plan`), hoặc bởi agent task của `/ccf:cook`, mỗi agent một worktree tạo bằng `isolation: "worktree"`; không writer nào chạy trong checkout chính.
+Mọi agent, CCF hay không, **chỉ để phân tích**: khám phá code, truy bug, review, tìm best practice. Agent không viết code, kể cả trong worktree. Mọi thay đổi code làm ở phiên chính (luật của chủ repo).
 - **ccf-codebase-analyzer**: lập bản đồ hoặc khoanh vùng codebase. **Dùng khi:** onboarding (`/ccf:init`) hoặc trước khi lên kế hoạch (`/ccf:plan`).
 - **ccf-spec-checker**: review tuân thủ spec và SOLID. **Dùng khi:** `/ccf:check`.
 - **ccf-scope-checker**: kiểm diff có khớp phạm vi task. **Dùng khi:** `/ccf:check`, song song với spec-checker.

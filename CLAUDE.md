@@ -1,7 +1,7 @@
 # ccw
 
 > Managed by **CCF (Claude Context First)**. Workflow: Explore → Plan → Implement → Commit.
-> **Parallel by waves**: tasks with no declared dependency, shared file or shared hotspot run at the same time, each in its own isolated git worktree, and every wave is merged only after a preflight check. **Build and test run once, after every task of the backlog is coded and merged** (see `git-workflow.md`), not per task or per wave. Everything else waits for the wave before it.
+> **Code is written in the main session only**, task after task in dependency order. Agents analyse, research, review and trace bugs; they never write code. **Build and test run once, after every task is coded** (`git-workflow.md`).
 > Ground every design decision in Context7 + Microsoft Learn.
 > Keep this spec always fresh with `/ccf:updatespec`.
 
@@ -38,7 +38,7 @@ Các đường dẫn trong `.claude/rules/*` tính từ `be/` trừ khi có ti�
 @.claude/rules/git-workflow.md
 
 ## Current plan
-Iteration "Theo kịp Claude Code 2.1.353" (065 đến 069) `in-review`, xem `.claude/plan/PLAN.md`. Iteration "Ổn định dia bridge và ccw" (task 048 đến 064: bridge Dia bền hơn, prefix prompt ổn định để cache, định tuyến theo lớp request, fallback, vision, ba tab mới ở trang Providers) đã đóng, lưu ở `.claude/plan/ARCHIVE.md` (task file ở `.claude/plan/archive/`; không xóa); ba tab UI (057, 060, 064) đóng bằng `accepted`. Hai iteration trước (tinh gọn ccw 19 task, dashboard 032 đến 046) cũng đã `done`. Kế hoạch mới đi qua `/ccf:plan`, chạy bằng `/ccf:cook`.
+Iteration "Theo kịp Claude Code 2.1.353" (065 đến 069) `in-review`, xem `.claude/plan/PLAN.md`. Iteration "Ổn định dia bridge và ccw" (task 048 đến 064: bridge Dia bền hơn, prefix prompt ổn định để cache, định tuyến theo lớp request, fallback, vision, ba tab mới ở trang Providers) đã đóng, lưu ở `.claude/plan/ARCHIVE.md` (task file ở `.claude/plan/archive/`; không xóa); ba tab UI (057, 060, 064) đóng bằng `accepted`. Hai iteration trước (tinh gọn ccw 19 task, dashboard 032 đến 046) cũng đã `done`. Kế hoạch mới đi qua `/ccf:plan`, code ở phiên chính.
 Rủi ro và việc chờ người làm nằm ở `.claude/plan/PENDING.md` (R1 đến R3: tab Fallback và Vision chưa sửa và lưu được trong trình duyệt thật; A4: đo cache hit của Dia trên một phiên thật sau khi build lại ccw, trước sửa là 18.0 phần trăm).
 Việc còn mở (đều là `WARN:`, chưa thành task):
 - Cache của Dia: Dia ghi tầng TTL 5 phút, Anthropic trực tiếp ghi 1 giờ. Không nâng TTL khi chưa có bằng chứng Vertex của Dia nhận `ttl:"1h"`, vì một `400` giết listener của handler. Phương án phía client: `CLAUDE_CODE_ATTRIBUTION_HEADER=0`.
