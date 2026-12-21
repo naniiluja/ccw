@@ -16,13 +16,15 @@ func TestRootRedirectsToTheUI(t *testing.T) {
 
 func TestUIIsPublicAndTheOtherRoutesKeepTheirGates(t *testing.T) {
 	h := NewWithAuth(openStore(t), nil, authConfig())
+	const redirect = -1
 	cases := []struct {
 		method, path string
 		want         int
 	}{
 		{"GET", "/ui/", 0}, // 200 once built, 503 before; never a login redirect or 401
 		{"GET", "/ui/accounts", 0},
-		{"GET", "/ui", http.StatusTemporaryRedirect},
+		// The mux adds the slash: with 301 in Go 1.25, with 307 in later ones.
+		{"GET", "/ui", redirect},
 		{"POST", "/ui/", http.StatusMethodNotAllowed},
 		{"GET", "/v1/models", http.StatusUnauthorized},
 		{"GET", "/api/accounts", http.StatusUnauthorized},
@@ -32,6 +34,12 @@ func TestUIIsPublicAndTheOtherRoutesKeepTheirGates(t *testing.T) {
 		if c.want == 0 {
 			if rec.Code != http.StatusOK && rec.Code != http.StatusServiceUnavailable {
 				t.Errorf("%s %s: code=%d, want 200 or 503", c.method, c.path, rec.Code)
+			}
+			continue
+		}
+		if c.want == redirect {
+			if loc := rec.Header().Get("Location"); rec.Code/100 != 3 || loc != c.path+"/" {
+				t.Errorf("%s %s: code=%d to %q, want a redirect to %s/", c.method, c.path, rec.Code, loc, c.path)
 			}
 			continue
 		}
