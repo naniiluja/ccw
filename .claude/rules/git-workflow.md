@@ -14,10 +14,15 @@
 - Commit phát hành: `npm <version>: <mô tả>`, đi kèm nâng `version` trong `npm/ccw-gateway/package.json`.
 - Thân commit dùng khi thay đổi nhiều điều: giải thích từng thay đổi và lý do, một đoạn ngắn mỗi ý.
 - Một thay đổi logic mỗi commit; không gộp việc không liên quan.
-- Trước commit: `bash scripts/check.sh` xanh.
+- Trước khi commit một loạt task: `bash scripts/check.sh` xanh một lần trên kết quả cuối (mục dưới).
+
+## Build và test một lần (luật của chủ repo)
+- Khi có nhiều task: code xong TẤT CẢ (kèm test của từng task), rồi mới build và chạy `bash scripts/check.sh` một lần cuối. Không build hay chạy test sau từng task hoặc từng wave; build lặp lại tốn thời gian.
+- Luật này thắng bước test theo task và theo wave của `/ccf:cook`; agent của mỗi task chỉ viết code và test. Kiểm tra xung đột trước merge (preflight) vẫn giữ.
+- Lượt cuối đỏ thì sửa hết các lỗi nó báo rồi chạy lại. Không commit hay push khi lượt cuối còn đỏ.
 
 ## Branch & PR
-- Nhánh của `/ccf:cook`: `worktree-<tên-plan>-<số task>`, mỗi nhánh một worktree dưới `.claude/worktrees/`, merge vào `master` sau khi wave qua gate.
+- Nhánh của `/ccf:cook`: `worktree-ccf-<slug của iteration>-<số task>` (lấy nguyên từ trường `branch` của `plan-waves.mjs`, vd `worktree-ccf-o-n-i-nh-dia-bridge-va-c-053`; `worktree-preflight.mjs` ghép nhánh với task qua tên này nên đặt tên khác thì báo `unmatched-branch`), mỗi nhánh một worktree dưới `.claude/worktrees/`, merge vào `master` sau khi wave qua gate.
 - Nhánh khác: chưa có quy ước. Đề xuất `<loại>/<mô-tả-ngắn>` chữ thường, gạch ngang.
 - PR: lịch sử chưa có PR. CI chạy `scripts/check.sh` trên mỗi pull request; PR chỉ merge khi job `test` xanh.
 - Tag phát hành `v*` kích hoạt job publish. Lịch sử mới chưa có tag nào. Không tự tạo hay đẩy tag.

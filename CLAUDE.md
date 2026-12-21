@@ -1,7 +1,7 @@
 # ccw
 
 > Managed by **CCF (Claude Context First)**. Workflow: Explore → Plan → Implement → Commit.
-> **Parallel by waves**: tasks with no declared dependency, shared file or shared hotspot run at the same time, each in its own isolated git worktree, and every wave is merged only after a preflight check and a full test run on the merged result. Everything else waits for the wave before it.
+> **Parallel by waves**: tasks with no declared dependency, shared file or shared hotspot run at the same time, each in its own isolated git worktree, and every wave is merged only after a preflight check. **Build and test run once, after every task of the backlog is coded and merged** (see `git-workflow.md`), not per task or per wave. Everything else waits for the wave before it.
 > Ground every design decision in Context7 + Microsoft Learn.
 > Keep this spec always fresh with `/ccf:updatespec`.
 
@@ -38,13 +38,14 @@ Các đường dẫn trong `.claude/rules/*` tính từ `be/` trừ khi có ti�
 @.claude/rules/git-workflow.md
 
 ## Current plan
-Iteration "Ổn định dia bridge và ccw" (task 048 đến 062, `.claude/plan/PLAN.md`) đã code xong và đang chờ `/ccf:check`; chỉ sau đó mới đánh dấu `done`. Nội dung: bridge Dia bền hơn (timeout, `event: ping`/`event: error`, hủy phục hồi theo context, bỏ field beta), `foldSystemTurns` giữ prefix prompt ổn định để cache, danh sách retry chung `upstream.RetryableStatus`, park tài khoản (`park.go`), định tuyến theo lớp request (`routing.go`), fallback (`fallback.go`), vision (`vision.go`) và ba tab mới ở trang Providers. Hai iteration trước (tinh gọn ccw 19 task, dashboard 032 đến 046) đã `done`, lưu ở `.claude/plan/ARCHIVE.md` (task file ở `.claude/plan/archive/`; không xóa). Kế hoạch mới đi qua `/ccf:plan`, chạy bằng `/ccf:cook`.
+Iteration "Theo kịp Claude Code 2.1.353" (065 đến 069) `in-review`, xem `.claude/plan/PLAN.md`. Iteration "Ổn định dia bridge và ccw" (task 048 đến 064: bridge Dia bền hơn, prefix prompt ổn định để cache, định tuyến theo lớp request, fallback, vision, ba tab mới ở trang Providers) đã đóng, lưu ở `.claude/plan/ARCHIVE.md` (task file ở `.claude/plan/archive/`; không xóa); ba tab UI (057, 060, 064) đóng bằng `accepted`. Hai iteration trước (tinh gọn ccw 19 task, dashboard 032 đến 046) cũng đã `done`. Kế hoạch mới đi qua `/ccf:plan`, chạy bằng `/ccf:cook`.
+Rủi ro và việc chờ người làm nằm ở `.claude/plan/PENDING.md` (R1 đến R3: tab Fallback và Vision chưa sửa và lưu được trong trình duyệt thật; A4: đo cache hit của Dia trên một phiên thật sau khi build lại ccw, trước sửa là 18.0 phần trăm).
 Việc còn mở (đều là `WARN:`, chưa thành task):
-- Cache của Dia: Dia ghi tầng TTL 5 phút, Anthropic trực tiếp ghi 1 giờ. Không nâng TTL khi chưa có bằng chứng Vertex của Dia nhận `ttl:"1h"`, vì một `400` giết listener của handler. Hai sửa phía Dia (051 field beta, 062 prefix ổn định) chưa đo trên một turn Dia thật; tỷ lệ cache hit trước đó là 18 phần trăm. Phương án phía client: `CLAUDE_CODE_ATTRIBUTION_HEADER=0`.
+- Cache của Dia: Dia ghi tầng TTL 5 phút, Anthropic trực tiếp ghi 1 giờ. Không nâng TTL khi chưa có bằng chứng Vertex của Dia nhận `ttl:"1h"`, vì một `400` giết listener của handler. Phương án phía client: `CLAUDE_CODE_ATTRIBUTION_HEADER=0`.
 - Sau một `429`, ccw gọi thêm một lần upstream không có model (agent 058 thấy, chưa điều tra).
-- `event: error` khi luồng bị cắt chỉ phủ đường relay nguyên vẹn (`streamBody`), chưa phủ đường stream đã dịch shape.
-- Ba tab Định tuyến, Fallback, Vision chưa được bấm thử trên trình duyệt thật; `vision` cần danh sách `noVision` khai tường minh vì `modelinfo.go` không có dữ liệu ảnh. Header `x-claude-code-request-class` chỉ có khi client đặt `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`, không thì phân lớp từ body.
-- Test của task 050 chưa từng thấy đỏ (chúng lỗi biên dịch trước khi chạy).
+- `event: error` khi luồng bị cắt chỉ phủ đường relay nguyên vẹn (`streamBody`), chưa phủ đường stream đã dịch shape; đường không stream của bridge (`assembleSSE`) chưa có hạn chờ byte đầu và chưa có `ping`.
+- Định tuyến chạy trước `selectTargets`: API key bị giới hạn model có thể nhận `403` cho model đích của lớp request mà caller không gọi. `fallbackStatus` (`fallback.go`) thêm 502 ngoài `upstream.RetryableStatus`. Vision không chạy lại cho model fallback; `vision` cần danh sách `noVision` khai tường minh vì `modelinfo.go` không có dữ liệu ảnh. Header `x-claude-code-request-class` chỉ có khi client đặt `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`, không thì phân lớp từ body.
+- `routingStrings.modelPlaceholder` (`fe/src/pages/providers/strings.ts`) không còn ai dùng sau khi ô model đổi thành combobox; `bridge.go` còn 997 trên 1000 dòng nên task sau phải tách file trước khi thêm.
 - `internal/httpapi/proxy.go` bỏ qua lỗi của `copyFlushing` mà không log; comment cũ ở `internal/auth/config.go`.
 - `-reset-password` chưa thu hồi session đang sống.
 - Ngoài phạm vi của dashboard: sửa web search, múi giờ và đổi mật khẩu từ UI (trang Settings chỉ đọc, `GET /api/settings`); cập nhật `openapi.json` cho `/api/*`; cookie session luôn `Secure: true` (`internal/httpapi/auth.go`), nên đổi sang theo `requestIsTLS` như cookie thiết bị.

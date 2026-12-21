@@ -30,16 +30,25 @@ it at ccw with `ANTHROPIC_BASE_URL` and the ccw API key, in the `env` block of
   work when a tier is not set, and ccw answers `404 model_not_found` for it.
 - A `[1m]` suffix on a model id is accepted and removed: the provider gets the
   model's own name. It does not change the window Claude Code assumes; see below.
-- **Context window.** For an id that does not start with `claude-`, Claude Code
-  assumes 200k and cannot read the window from `/v1/models`. Pin it for a model
-  with a larger one, with the window it really has:
+- **Context window.** Claude Code cannot read the window from `/v1/models`. Since
+  2.1.323 it assumes **1M** for an id it does not recognize, such as
+  `groq/llama-3.3-70b-versatile` (older versions assumed 200k). Pin the window a
+  smaller model really has:
 
   ```json
-  "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1000000",
-  "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "900000"
+  "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "131072"
   ```
 
-  Without them Claude Code compacts a 1M model at 200k.
+  Without it Claude Code compacts only after the provider refuses a request as
+  too long. An id that holds the name of a Claude model it knows
+  (`antigravity/claude-sonnet-4-6`) keeps that model's window, and the variable
+  does not apply to it.
+- **Auto mode.** Its safety check runs on Anthropic's servers and travels in the
+  `safeguards` and `safeguard_results` fields. ccw passes both through to an
+  upstream that speaks the Messages API. A model reached by translation (Groq,
+  Gemini and so on) has no such check, and from February 16, 2027 Claude Code no
+  longer falls back to its own, so expect it to ask or refuse there. Use another
+  permission mode with those models.
 
 ### Routing by request class
 
@@ -64,10 +73,12 @@ first match:
 
 1. The `x-claude-code-request-class` header: `auxiliary` and `compaction` are
    `background`; `main`, `subagent` and any other value go on to the body.
-2. `thinking` enabled (or adaptive): `think`.
-3. A token estimate above `longContextThreshold`: `longContext`.
-4. The hosted web search tool: `webSearch`.
-5. An image block: `image`.
+2. A token estimate above `longContextThreshold`: `longContext`.
+3. The hosted web search tool: `webSearch`.
+4. An image block: `image`.
+5. `thinking` with a fixed budget, or adaptive with an effort of `high` or more
+   (or no effort named, which the API runs at `high`): `think`. Claude Code sends
+   adaptive thinking with every turn, so adaptive alone says nothing.
 
 Claude Code sends the header only when asked to, in the `env` block:
 
@@ -86,6 +97,10 @@ Run against a live ccw, with the config above in a scratch
 
 - Claude Code: a three-turn task with two tool calls and thinking on.
 - The pinned 1M window in Claude Code (`modelUsage.contextWindow` read 1000000).
+
+Claude Code 2.1.353 against a stand-in server: the request of a turn and of a tool
+search, and the "too long" errors of OpenAI, Groq, Gemini and Anthropic, which it
+recognizes when they come back through ccw's error shape.
 
 ## Web search and web fetch
 
@@ -216,6 +231,8 @@ tool does not have to:
 | A tool schema with `$schema`, a `uri` format, or no type | Cleans it for a strict chat provider. |
 | A reply that puts its reasoning in the content, between `<think>` tags (DeepSeek, Qwen, GLM) | Sends it as a `thinking` block, or drops it when the client did not ask for thinking. |
 | `?beta=true`, which Claude Code appends to `/v1/messages` | Keeps it off a request that is translated to another provider's endpoint. |
+| Claude Code's own tool search (`tool_reference` results, `defer_loading` tools), for a provider that is not Anthropic's | Writes the result as `Loaded tool: <name>` and offers a deferred tool only once it was found or called. |
+| A `role: "system"` turn in the middle of `messages` | Passes it to `api.anthropic.com` as it came. For another Messages endpoint, writes it as a `<system-reminder>` block. |
 | A `count_tokens` call for a provider that cannot count | Estimates, with a fixed cost per image instead of counting the base64. |
 | A request body compressed with gzip or deflate | Reads it. Other encodings get `415`. A body over 50 MB, or that inflates past it, gets `413`. |
 
